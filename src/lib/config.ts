@@ -14,17 +14,50 @@ export interface AppConfig {
   chunkOverlap: number;
 }
 
+function copyDirIfExists(src: string, dest: string) {
+  if (!fs.existsSync(src)) return;
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const srcPath = path.join(src, entry.name);
+    const destPath = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirIfExists(srcPath, destPath);
+    } else if (!fs.existsSync(destPath)) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
 export function getConfig(): AppConfig {
   const root = process.cwd();
-  const resolveDir = (envVal: string | undefined, fallback: string) =>
-    path.resolve(root, envVal && envVal.trim() ? envVal.trim() : fallback);
+  const isVercel = process.env.VERCEL === "1";
 
-  const vectorStorePath = resolveDir(process.env.VECTOR_STORE_PATH, "./data/vectors");
-  const uploadDir = resolveDir(process.env.UPLOAD_DIR, "./data/uploads");
-  const databasePath = resolveDir(process.env.DATABASE_PATH, "./data/app.db");
-  const datasetDir = resolveDir(process.env.DATASET_DIR, "./data/datasets");
+  let vectorStorePath: string;
+  let uploadDir: string;
+  let databasePath: string;
+  let datasetDir: string;
 
-  // Ensure storage directories exist
+  if (isVercel) {
+    // Vercel's deployed filesystem is read-only; seed bundled ./data into writable /tmp/data once per cold start
+    const tmpData = "/tmp/data";
+    const bundledData = path.resolve(root, "./data");
+    if (!fs.existsSync(tmpData)) {
+      copyDirIfExists(bundledData, tmpData);
+    }
+    vectorStorePath = path.join(tmpData, "vectors");
+    uploadDir = path.join(tmpData, "uploads");
+    databasePath = path.join(tmpData, "app.db");
+    datasetDir = path.join(tmpData, "datasets");
+  } else {
+    const resolveDir = (envVal: string | undefined, fallback: string) =>
+      path.resolve(root, envVal && envVal.trim() ? envVal.trim() : fallback);
+
+    vectorStorePath = resolveDir(process.env.VECTOR_STORE_PATH, "./data/vectors");
+    uploadDir = resolveDir(process.env.UPLOAD_DIR, "./data/uploads");
+    databasePath = resolveDir(process.env.DATABASE_PATH, "./data/app.db");
+    datasetDir = resolveDir(process.env.DATASET_DIR, "./data/datasets");
+  }
+
   for (const dir of [vectorStorePath, uploadDir, datasetDir, path.dirname(databasePath)]) {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
