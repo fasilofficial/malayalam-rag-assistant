@@ -187,11 +187,20 @@ export default function KnowledgeBasePage() {
           text: pasteText.trim(),
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: { error?: string; document?: { name: string; chunk_count: number } } = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        // Non-JSON response (e.g., 502/504 from reverse proxy)
+      }
 
       if (!res.ok) {
-        setError(data.error || "Failed to index pasted text.");
-      } else {
+        setError(
+          data.error ||
+            `Server returned HTTP ${res.status}. If running on Render Free tier (512 MB RAM), try setting EMBEDDING_MODEL=Xenova/multilingual-e5-small in Environment Variables.`
+        );
+      } else if (data.document) {
         setSuccess(
           `Indexed "${data.document.name}" (${data.document.chunk_count} chunks).`
         );
