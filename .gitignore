@@ -2,9 +2,4 @@ node_modules/
 .next/
 .env
 .env.local
-data/uploads/*
-!data/uploads/.gitkeep
-data/vectors/*
-!data/vectors/.gitkeep
-data/app.db*
 *.log
