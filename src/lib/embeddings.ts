@@ -1,8 +1,11 @@
 import { pipeline, env } from "@huggingface/transformers";
 import { getConfig } from "./config";
 
-// Allow local cache in .cache or standard transformers cache
+// Allow local cache in .cache or writable /tmp on Vercel
 env.allowLocalModels = true;
+if (process.env.VERCEL === "1") {
+  env.cacheDir = "/tmp/.transformers_cache";
+}
 
 type FeatureExtractionPipeline = (
   texts: string | string[],
