@@ -11,6 +11,7 @@ import {
   FileText,
   Sparkles,
   Loader2,
+  Trash2,
 } from "lucide-react";
 import { getStoredSettings } from "@/lib/settings";
 
@@ -150,6 +151,13 @@ export default function ResultsPage() {
     }
   };
 
+  const handleClearAllResults = async () => {
+    const res = await fetch("/api/experiments", { method: "DELETE" });
+    if (res.ok) {
+      await loadEvaluations();
+    }
+  };
+
   if (loading) {
     return (
       <div className="p-8 text-center text-sm text-slate-500">
@@ -235,6 +243,14 @@ export default function ResultsPage() {
             <Download className="w-4 h-4" />
             Export All Results (CSV)
           </a>
+          <button
+            type="button"
+            onClick={handleClearAllResults}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-md"
+          >
+            <Trash2 className="w-4 h-4" />
+            Clear All Results
+          </button>
         </div>
       </div>
 

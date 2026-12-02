@@ -16,9 +16,9 @@ export async function GET() {
     if (!count || count === 0) {
       await supabase.from("datasets").insert({
         id: SAMPLE_DATASET_ID,
-        name: "Sample Template Dataset (ML / Manglish / EN)",
+        name: "Kerala e-District Test Dataset (5 Questions: ML / Manglish / EN)",
         description:
-          "Clearly marked sample template with language variants (Malayalam, Manglish, English). Replace template answers with verified official answers or upload your own ~100-question dataset.",
+          "5-question evaluation dataset covering Malayalam, Manglish, and English across Income, Nativity, Birth, and Death Certificates.",
         is_sample: true,
         question_count: SAMPLE_DATASET_QUESTIONS.length,
         data_json: SAMPLE_DATASET_QUESTIONS,

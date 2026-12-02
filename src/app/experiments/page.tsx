@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   X,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import type {
   DatasetRecord,
@@ -267,6 +268,25 @@ export default function ExperimentsPage() {
       setError("Network error while auto-evaluating run.");
     } finally {
       setAutoEvaluating(false);
+    }
+  };
+
+  const handleClearAllResults = async () => {
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await fetch("/api/experiments", { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json();
+        setError(data.error || "Failed to clear test results.");
+      } else {
+        setRuns([]);
+        setResults([]);
+        setSelectedRunId("");
+        setSuccess("Cleared all test results.");
+      }
+    } catch {
+      setError("Network error while clearing test results.");
     }
   };
 
@@ -543,6 +563,14 @@ export default function ExperimentsPage() {
                 <Download className="w-3.5 h-3.5" />
                 Export Run CSV
               </a>
+              <button
+                type="button"
+                onClick={handleClearAllResults}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-md"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear All Results
+              </button>
             </div>
           )}
         </div>

@@ -104,3 +104,18 @@ export async function GET(req: NextRequest) {
     );
   }
 }
+
+export async function DELETE() {
+  try {
+    const supabase = getSupabase();
+    await supabase.from("evaluations").delete().neq("id", "");
+    await supabase.from("experiment_results").delete().neq("id", "");
+    await supabase.from("experiment_runs").delete().neq("id", "");
+    return NextResponse.json({ cleared: true });
+  } catch (err) {
+    return NextResponse.json(
+      { error: `Failed to clear experiment results: ${String(err)}` },
+      { status: 500 }
+    );
+  }
+}
