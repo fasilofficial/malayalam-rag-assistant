@@ -9,7 +9,10 @@ import {
   Languages,
   ShieldCheck,
   FileText,
+  Sparkles,
+  Loader2,
 } from "lucide-react";
+import { getStoredSettings } from "@/lib/settings";
 
 interface ModeSummary {
   mode: "llm_only" | "basic_rag" | "hybrid_rag";
@@ -111,9 +114,10 @@ export default function ResultsPage() {
   const [findings, setFindings] = useState<string[]>([]);
   const [totalResults, setTotalResults] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [autoEvaluating, setAutoEvaluating] = useState(false);
 
-  useEffect(() => {
-    fetch("/api/evaluations")
+  const loadEvaluations = () => {
+    return fetch("/api/evaluations")
       .then((res) => res.json())
       .then((data) => {
         setSummary(data.summary || []);
@@ -121,9 +125,30 @@ export default function ResultsPage() {
         setFailures(data.failure_cases || []);
         setFindings(data.findings || []);
         setTotalResults(data.total_results || 0);
-      })
-      .finally(() => setLoading(false));
+      });
+  };
+
+  useEffect(() => {
+    loadEvaluations().finally(() => setLoading(false));
   }, []);
+
+  const handleAutoEvaluateAll = async () => {
+    setAutoEvaluating(true);
+    try {
+      const settings = getStoredSettings();
+      await fetch("/api/evaluations/auto", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          run_id: "all",
+          model: settings.model || undefined,
+        }),
+      });
+      await loadEvaluations();
+    } finally {
+      setAutoEvaluating(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -164,6 +189,10 @@ export default function ResultsPage() {
   const llm = summary.find((s) => s.mode === "llm_only");
   const basic = summary.find((s) => s.mode === "basic_rag");
   const hybrid = summary.find((s) => s.mode === "hybrid_rag");
+  const pendingCount = summary.reduce(
+    (acc, s) => acc + Math.max(0, s.total_runs - s.evaluated_count),
+    0
+  );
 
   return (
     <div className="space-y-6">
@@ -179,13 +208,34 @@ export default function ResultsPage() {
           </p>
         </div>
 
-        <a
-          href="/api/experiments/export"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 hover:bg-emerald-800 text-white rounded-md"
-        >
-          <Download className="w-4 h-4" />
-          Export All Results (CSV)
-        </a>
+        <div className="flex items-center gap-2">
+          {pendingCount > 0 && (
+            <button
+              type="button"
+              disabled={autoEvaluating}
+              onClick={handleAutoEvaluateAll}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white rounded-md"
+            >
+              {autoEvaluating ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>
+                {autoEvaluating
+                  ? "Evaluating Pending..."
+                  : `Auto-Evaluate ${pendingCount} Pending`}
+              </span>
+            </button>
+          )}
+          <a
+            href="/api/experiments/export"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 hover:bg-emerald-800 text-white rounded-md"
+          >
+            <Download className="w-4 h-4" />
+            Export All Results (CSV)
+          </a>
+        </div>
       </div>
 
       {/* 1. Overall Performance Comparison */}

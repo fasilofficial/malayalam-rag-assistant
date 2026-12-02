@@ -6,25 +6,28 @@ import { RetrievalMode, RetrievedChunk, SourceCitation } from "@/lib/types";
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const runId = typeof body.run_id === "string" ? body.run_id : "";
+    const body = await req.json().catch(() => ({}));
+    const runId =
+      typeof body.run_id === "string" &&
+      body.run_id.trim() &&
+      body.run_id !== "all"
+        ? body.run_id.trim()
+        : null;
     const modelOverride =
       typeof body.model === "string" && body.model.trim()
         ? body.model.trim()
         : undefined;
 
-    if (!runId) {
-      return NextResponse.json(
-        { error: "run_id is required." },
-        { status: 400 }
-      );
+    const supabase = getSupabase();
+    let query = supabase
+      .from("experiment_results")
+      .select("*, evaluations(id)");
+
+    if (runId) {
+      query = query.eq("run_id", runId);
     }
 
-    const supabase = getSupabase();
-    const { data: results, error } = await supabase
-      .from("experiment_results")
-      .select("*, evaluations(id)")
-      .eq("run_id", runId);
+    const { data: results, error } = await query;
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -69,7 +72,7 @@ export async function POST(req: NextRequest) {
         {
           id: crypto.randomUUID(),
           result_id: String(r.id),
-          run_id: runId,
+          run_id: String(r.run_id),
           ...ev,
           evaluated_at: new Date().toISOString(),
         },
@@ -81,7 +84,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       evaluated_count: evaluatedCount,
-      run_id: runId,
+      run_id: runId || "all",
     });
   } catch (err) {
     return NextResponse.json(
