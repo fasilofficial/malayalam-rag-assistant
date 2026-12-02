@@ -2,11 +2,10 @@ import { NextResponse } from "next/server";
 import Groq from "groq-sdk";
 import { getConfig } from "@/lib/config";
 
-const GEMINI_MODELS = [
-  "gemini-2.5-flash",
+const FALLBACK_GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
   "gemini-2.5-flash-lite",
-  "gemini-2.5-pro",
-  "gemini-2.0-flash",
 ];
 
 const PREFERRED_GROQ_ORDER = [
@@ -37,7 +36,41 @@ export async function GET() {
 
   const models: string[] = [];
   if (hasGemini) {
-    models.push(...GEMINI_MODELS);
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+          config.geminiApiKey
+        )}`,
+        { signal: AbortSignal.timeout(10000) }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          models?: Array<{
+            name?: string;
+            supportedGenerationMethods?: string[];
+          }>;
+        };
+        const liveGemini = (data.models || [])
+          .filter(
+            (m) =>
+              m.name &&
+              m.supportedGenerationMethods?.includes("generateContent") &&
+              !m.name.includes("embedding") &&
+              !m.name.includes("aqa")
+          )
+          .map((m) => String(m.name).replace(/^models\//, ""))
+          .sort((a, b) => {
+            if (a === "gemini-3.5-flash-lite") return -1;
+            if (b === "gemini-3.5-flash-lite") return 1;
+            return b.localeCompare(a);
+          });
+        models.push(...(liveGemini.length > 0 ? liveGemini : FALLBACK_GEMINI_MODELS));
+      } else {
+        models.push(...FALLBACK_GEMINI_MODELS);
+      }
+    } catch {
+      models.push(...FALLBACK_GEMINI_MODELS);
+    }
   }
 
   if (hasGroq) {

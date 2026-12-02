@@ -255,7 +255,7 @@ export async function generateGroqResponse(params: {
     }
     return await generateGeminiResponse({
       apiKey: config.geminiApiKey,
-      model: requestedModel || config.geminiModel || "gemini-2.5-flash",
+      model: requestedModel || config.geminiModel || "gemini-3.5-flash-lite",
       systemPrompt,
       history: params.history,
       userContent,

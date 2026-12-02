@@ -83,7 +83,7 @@ export async function autoEvaluateResult(params: {
     requestedModel.toLowerCase().startsWith("gemini") ||
     (!requestedModel && hasGemini);
   const activeModel = useGemini
-    ? requestedModel || config.geminiModel || "gemini-2.5-flash"
+    ? requestedModel || config.geminiModel || "gemini-3.5-flash-lite"
     : requestedModel || config.groqModel;
 
   const contextSummary =
