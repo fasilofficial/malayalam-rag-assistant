@@ -395,7 +395,8 @@ export default function ResultsPage() {
         <div className="flex items-center gap-2">
           <Search className="w-4 h-4 text-emerald-700" />
           <h2 className="text-base font-semibold text-slate-900">
-            2. Retrieval Performance Analysis (Basic RAG vs Hybrid RAG)
+            2. Retrieval Performance Analysis (LLM-only vs Basic RAG vs Hybrid
+            RAG)
           </h2>
         </div>
 
@@ -404,6 +405,11 @@ export default function ResultsPage() {
             <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
               Precision@K (%)
             </h3>
+            <BarRow
+              label="LLM-only"
+              value={null}
+              colorClass="bg-slate-400"
+            />
             <BarRow
               label="Basic RAG"
               value={basic?.precision_at_k_pct ?? null}
@@ -421,6 +427,11 @@ export default function ResultsPage() {
               Recall@K (%)
             </h3>
             <BarRow
+              label="LLM-only"
+              value={null}
+              colorClass="bg-slate-400"
+            />
+            <BarRow
               label="Basic RAG"
               value={basic?.recall_at_k_pct ?? null}
               colorClass="bg-blue-600"
@@ -436,6 +447,13 @@ export default function ResultsPage() {
             <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
               Mean Reciprocal Rank (MRR)
             </h3>
+            <BarRow
+              label="LLM-only"
+              value={null}
+              max={1}
+              unit=""
+              colorClass="bg-slate-400"
+            />
             <BarRow
               label="Basic RAG"
               value={basic?.mrr ?? null}
