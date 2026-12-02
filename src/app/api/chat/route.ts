@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { getConfig } from "@/lib/config";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 import {
   detectLanguage,
   resolveResponseLanguage,
   ResponseLanguagePreference,
 } from "@/lib/language";
-import { generateGroqResponse, GroqServiceError, ConversationTurn } from "@/lib/groq";
+import {
+  generateGroqResponse,
+  GroqServiceError,
+  ConversationTurn,
+} from "@/lib/groq";
 import {
   retrieveBasicRag,
   retrieveHybridRag,
@@ -15,55 +19,46 @@ import {
 } from "@/lib/retrieval";
 import { RetrievalMode, RetrievedChunk, SourceCitation } from "@/lib/types";
 
-function buildSharedContext(chatId: string | null): string {
-  const db = getDb();
+async function buildSharedContext(chatId: string | null): Promise<string> {
+  const supabase = getSupabase();
   const parts: string[] = [];
 
-  // 1. Explicit shared memory notes
-  const notes = db
-    .prepare("SELECT content FROM shared_memory ORDER BY created_at DESC LIMIT 10")
-    .all() as Array<{ content: string }>;
+  const { data: notes } = await supabase
+    .from("shared_memory")
+    .select("content")
+    .order("created_at", { ascending: false })
+    .limit(10);
 
-  if (notes.length > 0) {
+  if (notes && notes.length > 0) {
     parts.push(
       "Saved User Notes:\n" + notes.map((n) => `- ${n.content}`).join("\n")
     );
   }
 
-  // 2. Recent turns from other chats for cross-chat continuity
-  const otherMessages = (
-    chatId
-      ? db
-          .prepare(
-            `SELECT c.title, m.role, m.content
-             FROM chat_messages m
-             JOIN chats c ON c.id = m.chat_id
-             WHERE m.chat_id != ? AND (m.error IS NULL OR m.error = '')
-             ORDER BY m.created_at DESC
-             LIMIT 6`
-          )
-          .all(chatId)
-      : db
-          .prepare(
-            `SELECT c.title, m.role, m.content
-             FROM chat_messages m
-             JOIN chats c ON c.id = m.chat_id
-             WHERE (m.error IS NULL OR m.error = '')
-             ORDER BY m.created_at DESC
-             LIMIT 6`
-          )
-          .all()
-  ) as Array<{ title: string; role: string; content: string }>;
+  let query = supabase
+    .from("chat_messages")
+    .select("role, content, chats(title)")
+    .or("error.is.null,error.eq.")
+    .order("created_at", { ascending: false })
+    .limit(6);
 
-  if (otherMessages.length > 0) {
-    const formatted = otherMessages
+  if (chatId) {
+    query = query.neq("chat_id", chatId);
+  }
+
+  const { data: otherMessages } = await query;
+
+  if (otherMessages && otherMessages.length > 0) {
+    const formatted = [...otherMessages]
       .reverse()
-      .map(
-        (m) =>
-          `[${m.title}] ${m.role === "user" ? "User" : "Assistant"}: ${
-            m.content.length > 260 ? m.content.slice(0, 260) + "..." : m.content
-          }`
-      )
+      .map((m: Record<string, unknown>) => {
+        const chatObj = m.chats as { title?: string } | null;
+        const title = chatObj?.title || "Chat";
+        const content = String(m.content || "");
+        return `[${title}] ${m.role === "user" ? "User" : "Assistant"}: ${
+          content.length > 260 ? content.slice(0, 260) + "..." : content
+        }`;
+      })
       .join("\n");
     parts.push("Recent context from other chats:\n" + formatted);
   }
@@ -75,7 +70,8 @@ export async function POST(req: NextRequest) {
   const startTime = Date.now();
   try {
     const body = await req.json();
-    const question = typeof body.question === "string" ? body.question.trim() : "";
+    const question =
+      typeof body.question === "string" ? body.question.trim() : "";
     const chatId =
       typeof body.chat_id === "string" && body.chat_id.trim()
         ? body.chat_id.trim()
@@ -117,17 +113,17 @@ export async function POST(req: NextRequest) {
 
     const detectedLang = detectLanguage(question);
     const responseLang = resolveResponseLanguage(detectedLang, languagePref);
-    const db = getDb();
+    const supabase = getSupabase();
 
     let retrievedChunks: RetrievedChunk[] = [];
     let sources: SourceCitation[] = [];
 
     if (mode !== "llm_only") {
-      const countRow = db
-        .prepare("SELECT COUNT(*) as count FROM chunks")
-        .get() as { count: number };
+      const { count } = await supabase
+        .from("chunks")
+        .select("*", { count: "exact", head: true });
 
-      if (!countRow || countRow.count === 0) {
+      if (!count || count === 0) {
         return NextResponse.json(
           {
             error:
@@ -146,7 +142,9 @@ export async function POST(req: NextRequest) {
       sources = extractCitations(retrievedChunks);
     }
 
-    const sharedContext = useSharedMemory ? buildSharedContext(chatId) : "";
+    const sharedContext = useSharedMemory
+      ? await buildSharedContext(chatId)
+      : "";
 
     const answer = await generateGroqResponse({
       question,
@@ -161,44 +159,46 @@ export async function POST(req: NextRequest) {
 
     const latencyMs = Date.now() - startTime;
 
-    // Persist messages to chat_messages if chat_id is provided
     if (chatId) {
       const now = new Date().toISOString();
-      const chatRow = db
-        .prepare("SELECT id, title FROM chats WHERE id = ?")
-        .get(chatId) as { id: string; title: string } | undefined;
+      const { data: chatRow } = await supabase
+        .from("chats")
+        .select("id, title")
+        .eq("id", chatId)
+        .single();
 
       if (chatRow) {
-        db.prepare(
-          `INSERT INTO chat_messages (id, chat_id, role, content, created_at)
-           VALUES (?, ?, 'user', ?, ?)`
-        ).run(crypto.randomUUID(), chatId, question, now);
-
-        db.prepare(
-          `INSERT INTO chat_messages (
-            id, chat_id, role, content, mode, detected_language,
-            response_language, sources_json, latency_ms, created_at
-          ) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          crypto.randomUUID(),
-          chatId,
-          answer,
-          mode,
-          detectedLang,
-          responseLang,
-          JSON.stringify(sources),
-          latencyMs,
-          new Date(Date.now() + 1).toISOString()
-        );
+        await supabase.from("chat_messages").insert([
+          {
+            id: crypto.randomUUID(),
+            chat_id: chatId,
+            role: "user",
+            content: question,
+            created_at: now,
+          },
+          {
+            id: crypto.randomUUID(),
+            chat_id: chatId,
+            role: "assistant",
+            content: answer,
+            mode,
+            detected_language: detectedLang,
+            response_language: responseLang,
+            sources_json: sources,
+            latency_ms: latencyMs,
+            created_at: new Date(Date.now() + 1).toISOString(),
+          },
+        ]);
 
         const newTitle =
           chatRow.title === "New Chat"
             ? question.slice(0, 48) + (question.length > 48 ? "..." : "")
             : chatRow.title;
 
-        db.prepare(
-          "UPDATE chats SET title = ?, updated_at = ? WHERE id = ?"
-        ).run(newTitle, now, chatId);
+        await supabase
+          .from("chats")
+          .update({ title: newTitle, updated_at: now })
+          .eq("id", chatId);
       }
     }
 

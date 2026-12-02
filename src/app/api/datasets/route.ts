@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 import {
   SAMPLE_DATASET_ID,
   SAMPLE_DATASET_QUESTIONS,
@@ -7,46 +7,44 @@ import {
 
 export async function GET() {
   try {
-    const db = getDb();
+    const supabase = getSupabase();
 
-    const countRow = db
-      .prepare("SELECT COUNT(*) as count FROM datasets")
-      .get() as { count: number };
+    const { count } = await supabase
+      .from("datasets")
+      .select("*", { count: "exact", head: true });
 
-    if (!countRow || countRow.count === 0) {
-      db.prepare(
-        `INSERT INTO datasets (id, name, description, is_sample, question_count, data_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        SAMPLE_DATASET_ID,
-        "Sample Template Dataset (ML / Manglish / EN)",
-        "Clearly marked sample template with language variants (Malayalam, Manglish, English). Replace template answers with verified official answers or upload your own ~100-question dataset.",
-        1,
-        SAMPLE_DATASET_QUESTIONS.length,
-        JSON.stringify(SAMPLE_DATASET_QUESTIONS),
-        new Date().toISOString()
-      );
+    if (!count || count === 0) {
+      await supabase.from("datasets").insert({
+        id: SAMPLE_DATASET_ID,
+        name: "Sample Template Dataset (ML / Manglish / EN)",
+        description:
+          "Clearly marked sample template with language variants (Malayalam, Manglish, English). Replace template answers with verified official answers or upload your own ~100-question dataset.",
+        is_sample: true,
+        question_count: SAMPLE_DATASET_QUESTIONS.length,
+        data_json: SAMPLE_DATASET_QUESTIONS,
+        created_at: new Date().toISOString(),
+      });
     }
 
-    const rows = db
-      .prepare("SELECT * FROM datasets ORDER BY is_sample ASC, created_at DESC")
-      .all() as Array<{
-      id: string;
-      name: string;
-      description: string;
-      is_sample: number;
-      question_count: number;
-      data_json: string;
-      created_at: string;
-    }>;
+    const { data: rows, error } = await supabase
+      .from("datasets")
+      .select("*")
+      .order("is_sample", { ascending: true })
+      .order("created_at", { ascending: false });
 
-    const datasets = rows.map((r) => ({
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    const datasets = (rows || []).map((r) => ({
       id: r.id,
       name: r.name,
       description: r.description,
       is_sample: Boolean(r.is_sample),
       question_count: r.question_count,
-      questions: JSON.parse(r.data_json),
+      questions: Array.isArray(r.data_json)
+        ? r.data_json
+        : JSON.parse(String(r.data_json || "[]")),
       created_at: r.created_at,
     }));
 

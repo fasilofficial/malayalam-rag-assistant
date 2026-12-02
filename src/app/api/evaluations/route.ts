@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 import { computeRetrievalMetrics } from "@/lib/metrics";
 import { RetrievedChunk } from "@/lib/types";
 
@@ -61,9 +61,9 @@ function computeAggregateForRows(
   if (mode !== "llm_only") {
     const retMetrics = modeRows
       .map((r) => {
-        const chunks: RetrievedChunk[] = JSON.parse(
-          String(r.retrieved_chunks_json || "[]")
-        );
+        const chunks: RetrievedChunk[] = Array.isArray(r.retrieved_chunks_json)
+          ? (r.retrieved_chunks_json as RetrievedChunk[])
+          : JSON.parse(String(r.retrieved_chunks_json || "[]"));
         return computeRetrievalMetrics(chunks, String(r.source_document || ""));
       })
       .filter((m) => m.precision_at_k !== null);
@@ -127,7 +127,11 @@ function generateDataDrivenFindings(
     basic_rag: ReturnType<typeof computeAggregateForRows>;
     hybrid_rag: ReturnType<typeof computeAggregateForRows>;
   }>,
-  failureCases: Array<{ mode: string; failure_category: string; language: string }>
+  failureCases: Array<{
+    mode: string;
+    failure_category: string;
+    language: string;
+  }>
 ): string[] {
   const findings: string[] = [];
   const llm = summary.find((s) => s.mode === "llm_only");
@@ -136,7 +140,6 @@ function generateDataDrivenFindings(
 
   const totalEval = summary.reduce((acc, s) => acc + s.evaluated_count, 0);
 
-  // 1. Overall comparison finding
   if (totalEval === 0) {
     findings.push(
       "No human evaluations have been recorded yet. Evaluate experiment runs on the Experiments page to generate accuracy, completeness, faithfulness, and relevance comparisons."
@@ -164,7 +167,6 @@ function generateDataDrivenFindings(
     }
   }
 
-  // 2. Retrieval finding
   if (basic?.recall_at_k_pct !== null || hybrid?.recall_at_k_pct !== null) {
     const parts = [];
     if (basic?.recall_at_k_pct !== null && basic) {
@@ -180,17 +182,17 @@ function generateDataDrivenFindings(
     findings.push(`Retrieval Performance: ${parts.join(" | ")}.`);
   }
 
-  // 3. Latency finding
   const runModes = summary.filter((s) => s.avg_latency_ms !== null);
   if (runModes.length > 0) {
     const latencyParts = runModes.map(
       (m) =>
-        `${m.mode.replace("_", " ")}: ${((m.avg_latency_ms || 0) / 1000).toFixed(2)}s`
+        `${m.mode.replace("_", " ")}: ${(
+          (m.avg_latency_ms || 0) / 1000
+        ).toFixed(2)}s`
     );
     findings.push(`Average Response Latency: ${latencyParts.join(", ")}.`);
   }
 
-  // 4. Language-wise finding
   const langAccs = languageSummary
     .map((l) => {
       const scores = [l.llm_only, l.basic_rag, l.hybrid_rag]
@@ -211,7 +213,6 @@ function generateDataDrivenFindings(
     );
   }
 
-  // 5. Failure pattern finding
   if (failureCases.length > 0) {
     const counts = new Map<string, number>();
     for (const f of failureCases) {
@@ -233,22 +234,41 @@ function generateDataDrivenFindings(
 
 export async function GET() {
   try {
-    const db = getDb();
-    const rows = db
-      .prepare(
-        `SELECT r.id as result_id, r.run_id, r.mode, r.question_id, r.group_id,
-                r.question, r.language, r.category, r.generated_answer,
-                r.source_document, r.retrieved_chunks_json, r.response_time_ms,
-                r.error_status, e.correctness, e.completeness, e.relevance,
-                e.faithfulness, e.malayalam_quality,
-                e.clarity, e.naturalness, e.grammar, e.terminology,
-                e.citation_accuracy, e.hallucination_detected,
-                e.failure_category, e.comments, e.evaluated_at
-         FROM experiment_results r
-         LEFT JOIN evaluations e ON e.result_id = r.id
-         ORDER BY r.created_at DESC`
-      )
-      .all() as Array<Record<string, unknown>>;
+    const supabase = getSupabase();
+    const { data: rawRows, error } = await supabase
+      .from("experiment_results")
+      .select("*, evaluations(*)")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    const rows: Array<Record<string, unknown>> = (rawRows || []).map(
+      (r: Record<string, unknown>) => {
+      const ev = Array.isArray(r.evaluations)
+        ? (r.evaluations[0] as Record<string, unknown> | undefined)
+        : (r.evaluations as Record<string, unknown> | null);
+
+      return {
+        ...r,
+        result_id: r.id,
+        correctness: ev?.correctness ?? null,
+        completeness: ev?.completeness ?? null,
+        relevance: ev?.relevance ?? null,
+        faithfulness: ev?.faithfulness ?? null,
+        malayalam_quality: ev?.malayalam_quality ?? null,
+        clarity: ev?.clarity ?? null,
+        naturalness: ev?.naturalness ?? null,
+        grammar: ev?.grammar ?? null,
+        terminology: ev?.terminology ?? null,
+        citation_accuracy: ev?.citation_accuracy ?? null,
+        hallucination_detected: ev?.hallucination_detected ?? false,
+        failure_category: ev?.failure_category ?? "",
+        comments: ev?.comments ?? "",
+        evaluated_at: ev?.evaluated_at ?? null,
+      };
+    });
 
     const summary = MODES.map((mode) =>
       computeAggregateForRows(
@@ -329,54 +349,40 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const db = getDb();
+    const supabase = getSupabase();
     const evalId = crypto.randomUUID();
     const evaluatedAt = new Date().toISOString();
 
     const toScore = (v: unknown) =>
       typeof v === "number" && v >= 1 && v <= 5 ? Math.round(v) : null;
 
-    db.prepare(
-      `INSERT INTO evaluations (
-        id, result_id, run_id, correctness, completeness, relevance,
-        faithfulness, malayalam_quality, clarity, naturalness, grammar,
-        terminology, citation_accuracy, hallucination_detected,
-        failure_category, comments, evaluated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(result_id) DO UPDATE SET
-        correctness = excluded.correctness,
-        completeness = excluded.completeness,
-        relevance = excluded.relevance,
-        faithfulness = excluded.faithfulness,
-        malayalam_quality = excluded.malayalam_quality,
-        clarity = excluded.clarity,
-        naturalness = excluded.naturalness,
-        grammar = excluded.grammar,
-        terminology = excluded.terminology,
-        citation_accuracy = excluded.citation_accuracy,
-        hallucination_detected = excluded.hallucination_detected,
-        failure_category = excluded.failure_category,
-        comments = excluded.comments,
-        evaluated_at = excluded.evaluated_at`
-    ).run(
-      evalId,
-      resultId,
-      runId,
-      toScore(body.correctness),
-      toScore(body.completeness),
-      toScore(body.relevance),
-      toScore(body.faithfulness),
-      toScore(body.malayalam_quality),
-      toScore(body.clarity),
-      toScore(body.naturalness),
-      toScore(body.grammar),
-      toScore(body.terminology),
-      toScore(body.citation_accuracy),
-      body.hallucination_detected ? 1 : 0,
-      typeof body.failure_category === "string" ? body.failure_category : "",
-      typeof body.comments === "string" ? body.comments : "",
-      evaluatedAt
+    const { error } = await supabase.from("evaluations").upsert(
+      {
+        id: evalId,
+        result_id: resultId,
+        run_id: runId,
+        correctness: toScore(body.correctness),
+        completeness: toScore(body.completeness),
+        relevance: toScore(body.relevance),
+        faithfulness: toScore(body.faithfulness),
+        malayalam_quality: toScore(body.malayalam_quality),
+        clarity: toScore(body.clarity),
+        naturalness: toScore(body.naturalness),
+        grammar: toScore(body.grammar),
+        terminology: toScore(body.terminology),
+        citation_accuracy: toScore(body.citation_accuracy),
+        hallucination_detected: Boolean(body.hallucination_detected),
+        failure_category:
+          typeof body.failure_category === "string" ? body.failure_category : "",
+        comments: typeof body.comments === "string" ? body.comments : "",
+        evaluated_at: evaluatedAt,
+      },
+      { onConflict: "result_id" }
     );
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
 
     return NextResponse.json({
       saved: true,

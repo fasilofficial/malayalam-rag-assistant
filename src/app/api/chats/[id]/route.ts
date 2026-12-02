@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 
 export async function GET(
   _req: NextRequest,
@@ -7,27 +7,38 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
-    const db = getDb();
+    const supabase = getSupabase();
 
-    const chat = db.prepare("SELECT * FROM chats WHERE id = ?").get(id);
-    if (!chat) {
+    const { data: chat, error: chatErr } = await supabase
+      .from("chats")
+      .select("*")
+      .eq("id", id)
+      .single();
+
+    if (chatErr || !chat) {
       return NextResponse.json({ error: "Chat not found." }, { status: 404 });
     }
 
-    const rows = db
-      .prepare(
-        "SELECT * FROM chat_messages WHERE chat_id = ? ORDER BY created_at ASC"
-      )
-      .all(id) as Array<Record<string, unknown>>;
+    const { data: rows, error: msgErr } = await supabase
+      .from("chat_messages")
+      .select("*")
+      .eq("chat_id", id)
+      .order("created_at", { ascending: true });
 
-    const messages = rows.map((r) => ({
+    if (msgErr) {
+      return NextResponse.json({ error: msgErr.message }, { status: 500 });
+    }
+
+    const messages = (rows || []).map((r) => ({
       id: r.id,
       role: r.role,
       content: r.content,
       mode: r.mode || undefined,
       detected_language: r.detected_language || undefined,
       response_language: r.response_language || undefined,
-      sources: JSON.parse(String(r.sources_json || "[]")),
+      sources: Array.isArray(r.sources_json)
+        ? r.sources_json
+        : JSON.parse(String(r.sources_json || "[]")),
       latency_ms: r.latency_ms ?? undefined,
       error: r.error || undefined,
     }));
@@ -48,17 +59,18 @@ export async function DELETE(
   try {
     const { id } = await context.params;
     const clearOnly = req.nextUrl.searchParams.get("clear") === "true";
-    const db = getDb();
+    const supabase = getSupabase();
 
     if (clearOnly) {
-      db.prepare("DELETE FROM chat_messages WHERE chat_id = ?").run(id);
-      db.prepare(
-        "UPDATE chats SET title = 'New Chat', updated_at = ? WHERE id = ?"
-      ).run(new Date().toISOString(), id);
+      await supabase.from("chat_messages").delete().eq("chat_id", id);
+      await supabase
+        .from("chats")
+        .update({ title: "New Chat", updated_at: new Date().toISOString() })
+        .eq("id", id);
       return NextResponse.json({ cleared: true, id });
     }
 
-    db.prepare("DELETE FROM chats WHERE id = ?").run(id);
+    await supabase.from("chats").delete().eq("id", id);
     return NextResponse.json({ deleted: true, id });
   } catch (err) {
     return NextResponse.json(

@@ -1,35 +1,40 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 import { computeRetrievalMetrics } from "@/lib/metrics";
 import { RetrievedChunk } from "@/lib/types";
 
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
+    const supabase = getSupabase();
     const runId = req.nextUrl.searchParams.get("run_id");
 
-    const runs = db
-      .prepare("SELECT * FROM experiment_runs ORDER BY created_at DESC")
-      .all();
+    const { data: runs, error: runsErr } = await supabase
+      .from("experiment_runs")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (runsErr) {
+      return NextResponse.json({ error: runsErr.message }, { status: 500 });
+    }
 
     if (runId) {
-      const rawResults = db
-        .prepare(
-          `SELECT r.*, e.id as eval_id, e.correctness, e.completeness, e.relevance,
-                  e.faithfulness, e.malayalam_quality, e.clarity, e.naturalness,
-                  e.grammar, e.terminology, e.citation_accuracy, e.hallucination_detected,
-                  e.failure_category, e.comments, e.evaluated_at
-           FROM experiment_results r
-           LEFT JOIN evaluations e ON e.result_id = r.id
-           WHERE r.run_id = ?
-           ORDER BY r.rowid ASC`
-        )
-        .all(runId) as Array<Record<string, unknown>>;
+      const { data: rawResults, error: resErr } = await supabase
+        .from("experiment_results")
+        .select("*, evaluations(*)")
+        .eq("run_id", runId)
+        .order("created_at", { ascending: true });
 
-      const results = rawResults.map((row) => {
-        const retrievedChunks: RetrievedChunk[] = JSON.parse(
-          String(row.retrieved_chunks_json || "[]")
-        );
+      if (resErr) {
+        return NextResponse.json({ error: resErr.message }, { status: 500 });
+      }
+
+      const results = (rawResults || []).map((row: Record<string, unknown>) => {
+        const retrievedChunks: RetrievedChunk[] = Array.isArray(
+          row.retrieved_chunks_json
+        )
+          ? (row.retrieved_chunks_json as RetrievedChunk[])
+          : JSON.parse(String(row.retrieved_chunks_json || "[]"));
+
         const retrievalMetrics =
           row.mode !== "llm_only"
             ? computeRetrievalMetrics(
@@ -37,6 +42,10 @@ export async function GET(req: NextRequest) {
                 String(row.source_document || "")
               )
             : { precision_at_k: null, recall_at_k: null, mrr: null };
+
+        const evalData = Array.isArray(row.evaluations)
+          ? (row.evaluations[0] as Record<string, unknown> | undefined)
+          : (row.evaluations as Record<string, unknown> | null);
 
         return {
           id: row.id,
@@ -47,43 +56,47 @@ export async function GET(req: NextRequest) {
           language: row.language,
           category: row.category,
           reference_answer: row.reference_answer,
-          expected_facts: JSON.parse(String(row.expected_facts_json || "[]")),
+          expected_facts: Array.isArray(row.expected_facts_json)
+            ? row.expected_facts_json
+            : JSON.parse(String(row.expected_facts_json || "[]")),
           source_document: row.source_document,
           source_url: row.source_url,
           mode: row.mode,
           generated_answer: row.generated_answer,
           retrieved_chunks: retrievedChunks,
-          citations: JSON.parse(String(row.citations_json || "[]")),
+          citations: Array.isArray(row.citations_json)
+            ? row.citations_json
+            : JSON.parse(String(row.citations_json || "[]")),
           response_time_ms: row.response_time_ms,
           error_status: row.error_status,
           created_at: row.created_at,
           retrieval_metrics: retrievalMetrics,
-          evaluation: row.eval_id
+          evaluation: evalData
             ? {
-                id: row.eval_id,
-                correctness: row.correctness,
-                completeness: row.completeness,
-                relevance: row.relevance,
-                faithfulness: row.faithfulness,
-                malayalam_quality: row.malayalam_quality,
-                clarity: row.clarity,
-                naturalness: row.naturalness,
-                grammar: row.grammar,
-                terminology: row.terminology,
-                citation_accuracy: row.citation_accuracy,
-                hallucination_detected: Boolean(row.hallucination_detected),
-                failure_category: row.failure_category,
-                comments: row.comments,
-                evaluated_at: row.evaluated_at,
+                id: evalData.id,
+                correctness: evalData.correctness,
+                completeness: evalData.completeness,
+                relevance: evalData.relevance,
+                faithfulness: evalData.faithfulness,
+                malayalam_quality: evalData.malayalam_quality,
+                clarity: evalData.clarity,
+                naturalness: evalData.naturalness,
+                grammar: evalData.grammar,
+                terminology: evalData.terminology,
+                citation_accuracy: evalData.citation_accuracy,
+                hallucination_detected: Boolean(evalData.hallucination_detected),
+                failure_category: evalData.failure_category,
+                comments: evalData.comments,
+                evaluated_at: evalData.evaluated_at,
               }
             : null,
         };
       });
 
-      return NextResponse.json({ runs, results });
+      return NextResponse.json({ runs: runs || [], results });
     }
 
-    return NextResponse.json({ runs });
+    return NextResponse.json({ runs: runs || [] });
   } catch (err) {
     return NextResponse.json(
       { error: `Failed to fetch experiments: ${String(err)}` },

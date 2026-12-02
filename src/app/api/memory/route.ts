@@ -1,14 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 
 export async function GET() {
   try {
-    const db = getDb();
-    const notes = db
-      .prepare("SELECT * FROM shared_memory ORDER BY created_at DESC")
-      .all();
-    return NextResponse.json({ notes });
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from("shared_memory")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ notes: data || [] });
   } catch (err) {
     return NextResponse.json(
       { error: `Failed to load shared memory: ${String(err)}` },
@@ -30,18 +36,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const db = getDb();
-    const id = crypto.randomUUID();
-    const createdAt = new Date().toISOString();
+    const supabase = getSupabase();
+    const note = {
+      id: crypto.randomUUID(),
+      content,
+      created_at: new Date().toISOString(),
+    };
 
-    db.prepare(
-      "INSERT INTO shared_memory (id, content, created_at) VALUES (?, ?, ?)"
-    ).run(id, content, createdAt);
+    const { error } = await supabase.from("shared_memory").insert(note);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
 
-    return NextResponse.json(
-      { note: { id, content, created_at: createdAt } },
-      { status: 201 }
-    );
+    return NextResponse.json({ note }, { status: 201 });
   } catch (err) {
     return NextResponse.json(
       { error: `Failed to save shared memory: ${String(err)}` },
@@ -53,12 +60,12 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const id = req.nextUrl.searchParams.get("id");
-    const db = getDb();
+    const supabase = getSupabase();
 
     if (id) {
-      db.prepare("DELETE FROM shared_memory WHERE id = ?").run(id);
+      await supabase.from("shared_memory").delete().eq("id", id);
     } else {
-      db.prepare("DELETE FROM shared_memory").run();
+      await supabase.from("shared_memory").delete().neq("id", "");
     }
 
     return NextResponse.json({ deleted: true });

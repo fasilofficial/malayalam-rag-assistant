@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { getConfig } from "@/lib/config";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 import { detectLanguage, resolveResponseLanguage } from "@/lib/language";
 import { generateGroqResponse } from "@/lib/groq";
 import {
@@ -9,12 +9,18 @@ import {
   retrieveHybridRag,
   extractCitations,
 } from "@/lib/retrieval";
-import { DatasetQuestion, RetrievalMode, RetrievedChunk, SourceCitation } from "@/lib/types";
+import {
+  DatasetQuestion,
+  RetrievalMode,
+  RetrievedChunk,
+  SourceCitation,
+} from "@/lib/types";
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const datasetId = typeof body.dataset_id === "string" ? body.dataset_id : "";
+    const datasetId =
+      typeof body.dataset_id === "string" ? body.dataset_id : "";
     const mode: RetrievalMode =
       body.mode === "basic_rag" || body.mode === "hybrid_rag"
         ? body.mode
@@ -33,22 +39,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const db = getDb();
-    const datasetRow = db
-      .prepare("SELECT * FROM datasets WHERE id = ?")
-      .get(datasetId) as
-      | { id: string; name: string; data_json: string }
-      | undefined;
+    const supabase = getSupabase();
+    const { data: datasetRow, error: dsErr } = await supabase
+      .from("datasets")
+      .select("*")
+      .eq("id", datasetId)
+      .single();
 
-    if (!datasetRow) {
-      return NextResponse.json({ error: "Dataset not found." }, { status: 404 });
+    if (dsErr || !datasetRow) {
+      return NextResponse.json(
+        { error: "Dataset not found." },
+        { status: 404 }
+      );
     }
 
     if (mode !== "llm_only") {
-      const chunkCount = db
-        .prepare("SELECT COUNT(*) as count FROM chunks")
-        .get() as { count: number };
-      if (!chunkCount || chunkCount.count === 0) {
+      const { count } = await supabase
+        .from("chunks")
+        .select("*", { count: "exact", head: true });
+      if (!count || count === 0) {
         return NextResponse.json(
           {
             error:
@@ -59,25 +68,26 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const questions: DatasetQuestion[] = JSON.parse(datasetRow.data_json);
+    const questions: DatasetQuestion[] = Array.isArray(datasetRow.data_json)
+      ? datasetRow.data_json
+      : JSON.parse(String(datasetRow.data_json || "[]"));
+
     const runId = crypto.randomUUID();
     const runCreatedAt = new Date().toISOString();
 
-    db.prepare(
-      `INSERT INTO experiment_runs (id, dataset_id, dataset_name, mode, top_k, total_questions, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'running', ?)`
-    ).run(runId, datasetRow.id, datasetRow.name, mode, topK, questions.length, runCreatedAt);
+    await supabase.from("experiment_runs").insert({
+      id: runId,
+      dataset_id: datasetRow.id,
+      dataset_name: datasetRow.name,
+      mode,
+      top_k: topK,
+      total_questions: questions.length,
+      status: "running",
+      created_at: runCreatedAt,
+    });
 
-    const insertResult = db.prepare(`
-      INSERT INTO experiment_results (
-        id, run_id, question_id, group_id, question, language, category,
-        reference_answer, expected_facts_json, source_document, source_url,
-        mode, generated_answer, retrieved_chunks_json, citations_json,
-        response_time_ms, error_status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const savedResults = [];
+    const resultRows = [];
+    const savedSummary = [];
 
     for (const q of questions) {
       const qStart = Date.now();
@@ -119,28 +129,28 @@ export async function POST(req: NextRequest) {
       const resultId = crypto.randomUUID();
       const createdAt = new Date().toISOString();
 
-      insertResult.run(
-        resultId,
-        runId,
-        q.id,
-        q.group_id || "",
-        q.question,
-        q.language,
-        q.category || "",
-        q.reference_answer || "",
-        JSON.stringify(q.expected_facts || []),
-        q.source_document || "",
-        q.source_url || "",
+      resultRows.push({
+        id: resultId,
+        run_id: runId,
+        question_id: q.id,
+        group_id: q.group_id || "",
+        question: q.question,
+        language: q.language,
+        category: q.category || "",
+        reference_answer: q.reference_answer || "",
+        expected_facts_json: q.expected_facts || [],
+        source_document: q.source_document || "",
+        source_url: q.source_url || "",
         mode,
-        generatedAnswer,
-        JSON.stringify(retrievedChunks),
-        JSON.stringify(citations),
-        elapsed,
-        errorStatus,
-        createdAt
-      );
+        generated_answer: generatedAnswer,
+        retrieved_chunks_json: retrievedChunks,
+        citations_json: citations,
+        response_time_ms: elapsed,
+        error_status: errorStatus,
+        created_at: createdAt,
+      });
 
-      savedResults.push({
+      savedSummary.push({
         id: resultId,
         question_id: q.id,
         mode,
@@ -149,9 +159,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    db.prepare("UPDATE experiment_runs SET status = 'completed' WHERE id = ?").run(
-      runId
-    );
+    if (resultRows.length > 0) {
+      await supabase.from("experiment_results").insert(resultRows);
+    }
+
+    await supabase
+      .from("experiment_runs")
+      .update({ status: "completed" })
+      .eq("id", runId);
 
     return NextResponse.json(
       {
@@ -165,7 +180,7 @@ export async function POST(req: NextRequest) {
           status: "completed",
           created_at: runCreatedAt,
         },
-        results_summary: savedResults,
+        results_summary: savedSummary,
       },
       { status: 201 }
     );

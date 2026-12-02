@@ -1,26 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 
 export async function GET() {
   try {
-    const db = getDb();
-    let chats = db
-      .prepare("SELECT * FROM chats ORDER BY updated_at DESC")
-      .all() as Array<{
-      id: string;
-      title: string;
-      created_at: string;
-      updated_at: string;
-    }>;
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from("chats")
+      .select("*")
+      .order("updated_at", { ascending: false });
 
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    let chats = data || [];
     if (chats.length === 0) {
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
-      db.prepare(
-        "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)"
-      ).run(id, "New Chat", now, now);
-      chats = [{ id, title: "New Chat", created_at: now, updated_at: now }];
+      const newChat = {
+        id,
+        title: "New Chat",
+        created_at: now,
+        updated_at: now,
+      };
+      await supabase.from("chats").insert(newChat);
+      chats = [newChat];
     }
 
     return NextResponse.json({ chats });
@@ -40,18 +45,17 @@ export async function POST(req: NextRequest) {
         ? body.title.trim().slice(0, 80)
         : "New Chat";
 
-    const db = getDb();
+    const supabase = getSupabase();
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
+    const chat = { id, title, created_at: now, updated_at: now };
 
-    db.prepare(
-      "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)"
-    ).run(id, title, now, now);
+    const { error } = await supabase.from("chats").insert(chat);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
 
-    return NextResponse.json(
-      { chat: { id, title, created_at: now, updated_at: now } },
-      { status: 201 }
-    );
+    return NextResponse.json({ chat }, { status: 201 });
   } catch (err) {
     return NextResponse.json(
       { error: `Failed to create chat: ${String(err)}` },

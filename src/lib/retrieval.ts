@@ -1,25 +1,28 @@
-import { getDb } from "./db";
+import { getSupabase } from "./supabase";
 import { embedQuery } from "./embeddings";
-import { searchVectors } from "./vectorStore";
 import { searchBm25 } from "./bm25";
 import { RetrievedChunk, SourceCitation } from "./types";
 
-interface ChunkRow {
+interface SupabaseChunkRow {
   id: string;
   document_id: string;
   chunk_index: number;
   content: string;
   page_number: number | null;
-  metadata_json: string;
+  metadata_json: Record<string, unknown>;
+  similarity?: number;
 }
 
-function hydrateChunk(row: ChunkRow, score: number, vectorScore?: number, bm25Score?: number): RetrievedChunk {
-  let meta: Record<string, unknown> = {};
-  try {
-    meta = JSON.parse(row.metadata_json);
-  } catch {
-    meta = {};
-  }
+function hydrateChunk(
+  row: SupabaseChunkRow,
+  score: number,
+  vectorScore?: number,
+  bm25Score?: number
+): RetrievedChunk {
+  const meta =
+    typeof row.metadata_json === "string"
+      ? JSON.parse(row.metadata_json)
+      : row.metadata_json || {};
 
   return {
     id: row.id,
@@ -41,42 +44,68 @@ export async function retrieveBasicRag(
   query: string,
   topK = 5
 ): Promise<RetrievedChunk[]> {
-  const db = getDb();
+  const supabase = getSupabase();
   const queryEmbedding = await embedQuery(query);
-  const vectorHits = searchVectors(queryEmbedding, topK);
 
-  if (vectorHits.length === 0) return [];
+  const { data, error } = await supabase.rpc("match_chunks", {
+    query_embedding: queryEmbedding,
+    match_count: topK,
+  });
 
-  const getChunkStmt = db.prepare("SELECT * FROM chunks WHERE id = ?");
-  const results: RetrievedChunk[] = [];
-
-  for (const hit of vectorHits) {
-    const row = getChunkStmt.get(hit.chunkId) as ChunkRow | undefined;
-    if (row) {
-      results.push(hydrateChunk(row, hit.score, hit.score, undefined));
-    }
+  if (error || !Array.isArray(data)) {
+    throw new Error(
+      `Vector retrieval failed: ${error?.message || "Unknown error"}`
+    );
   }
 
-  return results;
+  return (data as SupabaseChunkRow[]).map((row) =>
+    hydrateChunk(row, row.similarity || 0, row.similarity || 0, undefined)
+  );
 }
 
 export async function retrieveHybridRag(
   query: string,
   topK = 5
 ): Promise<RetrievedChunk[]> {
-  const db = getDb();
+  const supabase = getSupabase();
   const candidateK = Math.max(topK * 3, 15);
 
-  // 1. Vector search
+  // 1. Vector search via pgvector RPC
   const queryEmbedding = await embedQuery(query);
-  const vectorHits = searchVectors(queryEmbedding, candidateK);
+  const { data: vectorData, error: vecErr } = await supabase.rpc(
+    "match_chunks",
+    {
+      query_embedding: queryEmbedding,
+      match_count: candidateK,
+    }
+  );
 
-  // 2. BM25 keyword search over all chunks
-  const allRows = db
-    .prepare("SELECT id, content FROM chunks")
-    .all() as Array<{ id: string; content: string }>;
+  if (vecErr) {
+    throw new Error(`Vector retrieval failed: ${vecErr.message}`);
+  }
 
-  const bm25Hits = searchBm25(query, allRows, candidateK);
+  const vectorHits = (vectorData || []) as SupabaseChunkRow[];
+
+  // 2. BM25 keyword search over chunks in Supabase
+  const { data: allChunksData, error: chunksErr } = await supabase
+    .from("chunks")
+    .select("id, document_id, chunk_index, content, page_number, metadata_json");
+
+  if (chunksErr) {
+    throw new Error(`BM25 chunk fetch failed: ${chunksErr.message}`);
+  }
+
+  const allRows = (allChunksData || []) as SupabaseChunkRow[];
+  const chunkMap = new Map<string, SupabaseChunkRow>();
+  for (const row of allRows) {
+    chunkMap.set(row.id, row);
+  }
+
+  const bm25Hits = searchBm25(
+    query,
+    allRows.map((r) => ({ id: r.id, content: r.content })),
+    candidateK
+  );
 
   // 3. Reciprocal Rank Fusion (RRF) with k = 60
   const RRF_K = 60;
@@ -87,10 +116,10 @@ export async function retrieveHybridRag(
 
   vectorHits.forEach((hit, index) => {
     const rank = index + 1;
-    const current = rrfScores.get(hit.chunkId) || { rrf: 0 };
+    const current = rrfScores.get(hit.id) || { rrf: 0 };
     current.rrf += 1 / (RRF_K + rank);
-    current.vectorScore = hit.score;
-    rrfScores.set(hit.chunkId, current);
+    current.vectorScore = hit.similarity;
+    rrfScores.set(hit.id, current);
   });
 
   bm25Hits.forEach((hit, index) => {
@@ -109,11 +138,9 @@ export async function retrieveHybridRag(
     .sort((a, b) => b.rrf - a.rrf)
     .slice(0, topK);
 
-  const getChunkStmt = db.prepare("SELECT * FROM chunks WHERE id = ?");
   const results: RetrievedChunk[] = [];
-
   for (const item of fused) {
-    const row = getChunkStmt.get(item.chunkId) as ChunkRow | undefined;
+    const row = chunkMap.get(item.chunkId);
     if (row) {
       results.push(
         hydrateChunk(row, item.rrf, item.vectorScore, item.bm25Score)

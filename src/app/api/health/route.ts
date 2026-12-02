@@ -1,18 +1,19 @@
 import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 
 export async function GET() {
   try {
     const config = getConfig();
-    const db = getDb();
+    const supabase = getSupabase();
 
-    const docRow = db
-      .prepare("SELECT COUNT(*) as count FROM documents WHERE status = 'indexed'")
-      .get() as { count: number };
-    const chunkRow = db
-      .prepare("SELECT COUNT(*) as count FROM chunks")
-      .get() as { count: number };
+    const [{ count: docCount }, { count: chunkCount }] = await Promise.all([
+      supabase
+        .from("documents")
+        .select("*", { count: "exact", head: true })
+        .eq("status", "indexed"),
+      supabase.from("chunks").select("*", { count: "exact", head: true }),
+    ]);
 
     const apiKeyConfigured =
       Boolean(config.groqApiKey) &&
@@ -24,8 +25,8 @@ export async function GET() {
       groq_model: config.groqModel,
       embedding_model: config.embeddingModel,
       top_k: config.topK,
-      indexed_documents: docRow?.count || 0,
-      total_chunks: chunkRow?.count || 0,
+      indexed_documents: docCount || 0,
+      total_chunks: chunkCount || 0,
     });
   } catch (err) {
     return NextResponse.json(

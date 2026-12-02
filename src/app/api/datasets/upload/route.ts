@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
-import { getDb } from "@/lib/db";
+import { getSupabase } from "@/lib/supabase";
 import { DatasetQuestion } from "@/lib/types";
 
 function parseCsvLine(line: string): string[] {
@@ -35,7 +35,9 @@ function parseCsvDataset(csvText: string): DatasetQuestion[] {
     .filter((l) => l.trim().length > 0);
 
   if (lines.length < 2) {
-    throw new Error("CSV must contain a header row and at least one question row.");
+    throw new Error(
+      "CSV must contain a header row and at least one question row."
+    );
   }
 
   const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
@@ -51,7 +53,10 @@ function parseCsvDataset(csvText: string): DatasetQuestion[] {
     if (!row.question) continue;
 
     const expectedFacts = row.expected_facts
-      ? row.expected_facts.split(";").map((s) => s.trim()).filter(Boolean)
+      ? row.expected_facts
+          .split(";")
+          .map((s) => s.trim())
+          .filter(Boolean)
       : [];
 
     questions.push({
@@ -99,13 +104,19 @@ export async function POST(req: NextRequest) {
 
       if (!arr) {
         return NextResponse.json(
-          { error: "JSON must be an array of questions or { questions: [...] }." },
+          {
+            error:
+              "JSON must be an array of questions or { questions: [...] }.",
+          },
           { status: 400 }
         );
       }
 
       questions = arr
-        .filter((q: Record<string, unknown>) => typeof q.question === "string" && q.question.trim())
+        .filter(
+          (q: Record<string, unknown>) =>
+            typeof q.question === "string" && q.question.trim()
+        )
         .map((q: Record<string, unknown>, idx: number) => ({
           id: String(q.id || `Q${String(idx + 1).padStart(3, "0")}`),
           group_id: q.group_id ? String(q.group_id) : "",
@@ -138,22 +149,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const db = getDb();
+    const supabase = getSupabase();
     const id = crypto.randomUUID();
-    const datasetName = nameInput.trim() || file.name.replace(/\.(json|csv)$/i, "");
+    const datasetName =
+      nameInput.trim() || file.name.replace(/\.(json|csv)$/i, "");
     const createdAt = new Date().toISOString();
 
-    db.prepare(
-      `INSERT INTO datasets (id, name, description, is_sample, question_count, data_json, created_at)
-       VALUES (?, ?, ?, 0, ?, ?, ?)`
-    ).run(
+    const { error } = await supabase.from("datasets").insert({
       id,
-      datasetName,
-      description.trim(),
-      questions.length,
-      JSON.stringify(questions),
-      createdAt
-    );
+      name: datasetName,
+      description: description.trim(),
+      is_sample: false,
+      question_count: questions.length,
+      data_json: questions,
+      created_at: createdAt,
+    });
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
 
     return NextResponse.json(
       {
@@ -171,7 +185,11 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     return NextResponse.json(
-      { error: `Failed to import dataset: ${err instanceof Error ? err.message : String(err)}` },
+      {
+        error: `Failed to import dataset: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      },
       { status: 400 }
     );
   }

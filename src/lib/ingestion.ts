@@ -1,13 +1,11 @@
-import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import * as cheerio from "cheerio";
 import { extractText } from "unpdf";
 import { getConfig } from "./config";
-import { getDb } from "./db";
+import { getSupabase } from "./supabase";
 import { chunkPages, PageText } from "./chunker";
 import { embedPassages } from "./embeddings";
-import { addVectors, deleteVectorsByDocumentId } from "./vectorStore";
 import { DocumentRecord } from "./types";
 
 export class IngestionError extends Error {
@@ -44,7 +42,9 @@ export async function extractPagesFromPdf(buffer: Buffer): Promise<PageText[]> {
   } catch (err) {
     if (err instanceof IngestionError) throw err;
     throw new IngestionError(
-      `Failed to extract text from PDF: ${err instanceof Error ? err.message : String(err)}`,
+      `Failed to extract text from PDF: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
       400
     );
   }
@@ -84,10 +84,7 @@ export async function extractPagesFromUrl(
       signal: AbortSignal.timeout(20000),
     });
     if (!res.ok) {
-      throw new IngestionError(
-        `Failed to fetch URL (HTTP ${res.status}).`,
-        400
-      );
+      throw new IngestionError(`Failed to fetch URL (HTTP ${res.status}).`, 400);
     }
     const contentType = res.headers.get("content-type") || "";
     if (
@@ -113,7 +110,12 @@ export async function extractPagesFromUrl(
   const title = $("title").first().text().trim() || parsed.hostname;
 
   $("script, style, nav, footer, noscript, iframe, svg").remove();
-  const mainText = ($("main").text() || $("article").text() || $("body").text() || "")
+  const mainText = (
+    $("main").text() ||
+    $("article").text() ||
+    $("body").text() ||
+    ""
+  )
     .replace(/\s+\n/g, "\n")
     .trim();
 
@@ -135,7 +137,7 @@ async function indexPagesForDocument(
   pages: PageText[]
 ): Promise<DocumentRecord> {
   const config = getConfig();
-  const db = getDb();
+  const supabase = getSupabase();
 
   const chunks = chunkPages(pages, config.chunkSize, config.chunkOverlap);
   if (chunks.length === 0) {
@@ -145,36 +147,28 @@ async function indexPagesForDocument(
     );
   }
 
-  // Generate local embeddings
   let embeddings: number[][];
   try {
     embeddings = await embedPassages(chunks.map((c) => c.content));
   } catch (err) {
     throw new IngestionError(
-      `Embedding generation failed: ${err instanceof Error ? err.message : String(err)}`,
+      `Embedding generation failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
       500
     );
   }
 
-  // Remove old chunks & vectors if re-indexing
-  db.prepare("DELETE FROM chunks WHERE document_id = ?").run(doc.id);
-  deleteVectorsByDocumentId(doc.id);
+  // Delete old chunks for this document before inserting new ones
+  await supabase.from("chunks").delete().eq("document_id", doc.id);
 
-  const insertChunk = db.prepare(`
-    INSERT INTO chunks (id, document_id, chunk_index, content, page_number, metadata_json)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-
-  const vectorEntries: Array<{
-    chunkId: string;
-    documentId: string;
-    embedding: number[];
-  }> = [];
-
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
-    const chunkId = `${doc.id}_chunk_${chunk.chunkIndex}`;
-    const metadata = {
+  const chunkRows = chunks.map((chunk, i) => ({
+    id: `${doc.id}_chunk_${chunk.chunkIndex}`,
+    document_id: doc.id,
+    chunk_index: chunk.chunkIndex,
+    content: chunk.content,
+    page_number: chunk.pageNumber,
+    metadata_json: {
       document_id: doc.id,
       document_name: doc.name,
       department: doc.department,
@@ -182,29 +176,29 @@ async function indexPagesForDocument(
       source_url: doc.source_url,
       page_number: chunk.pageNumber,
       language: doc.language,
-    };
+    },
+    embedding: embeddings[i],
+  }));
 
-    insertChunk.run(
-      chunkId,
-      doc.id,
-      chunk.chunkIndex,
-      chunk.content,
-      chunk.pageNumber,
-      JSON.stringify(metadata)
+  const { error: insertErr } = await supabase.from("chunks").insert(chunkRows);
+  if (insertErr) {
+    throw new IngestionError(
+      `Failed to store chunks in Supabase: ${insertErr.message}`,
+      500
     );
-
-    vectorEntries.push({
-      chunkId,
-      documentId: doc.id,
-      embedding: embeddings[i],
-    });
   }
 
-  addVectors(vectorEntries);
+  const { error: updateErr } = await supabase
+    .from("documents")
+    .update({ status: "indexed", chunk_count: chunks.length, error_message: "" })
+    .eq("id", doc.id);
 
-  db.prepare(
-    "UPDATE documents SET status = 'indexed', chunk_count = ?, error_message = '' WHERE id = ?"
-  ).run(chunks.length, doc.id);
+  if (updateErr) {
+    throw new IngestionError(
+      `Failed to update document status: ${updateErr.message}`,
+      500
+    );
+  }
 
   return {
     ...doc,
@@ -223,8 +217,7 @@ export async function ingestUploadedFile(params: {
   sourceUrl?: string;
   language?: string;
 }): Promise<DocumentRecord> {
-  const config = getConfig();
-  const db = getDb();
+  const supabase = getSupabase();
 
   const ext = path.extname(params.originalFilename).toLowerCase();
   if (ext !== ".pdf" && ext !== ".txt") {
@@ -236,15 +229,13 @@ export async function ingestUploadedFile(params: {
 
   const docType = ext === ".pdf" ? "pdf" : "txt";
   const docId = crypto.randomUUID();
-  const safeFilename = `${docId}_${params.originalFilename.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-  const filePath = path.join(config.uploadDir, safeFilename);
-
-  fs.writeFileSync(filePath, params.fileBuffer);
 
   const pages =
     docType === "pdf"
       ? await extractPagesFromPdf(params.fileBuffer)
       : extractPagesFromTxt(params.fileBuffer);
+
+  const rawText = JSON.stringify(pages);
 
   const doc: DocumentRecord = {
     id: docId,
@@ -254,38 +245,33 @@ export async function ingestUploadedFile(params: {
     source_url: (params.sourceUrl || "").trim(),
     language: (params.language || "Malayalam/English").trim(),
     doc_type: docType,
-    file_path: filePath,
+    file_path: params.originalFilename,
     status: "processing",
     chunk_count: 0,
     error_message: "",
     created_at: new Date().toISOString(),
   };
 
-  db.prepare(
-    `INSERT INTO documents (id, name, department, category, source_url, language, doc_type, file_path, status, chunk_count, error_message, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    doc.id,
-    doc.name,
-    doc.department,
-    doc.category,
-    doc.source_url,
-    doc.language,
-    doc.doc_type,
-    doc.file_path,
-    doc.status,
-    doc.chunk_count,
-    doc.error_message,
-    doc.created_at
-  );
+  const { error: docErr } = await supabase.from("documents").insert({
+    ...doc,
+    raw_text: rawText,
+  });
+
+  if (docErr) {
+    throw new IngestionError(
+      `Failed to save document metadata: ${docErr.message}`,
+      500
+    );
+  }
 
   try {
     return await indexPagesForDocument(doc, pages);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    db.prepare(
-      "UPDATE documents SET status = 'error', error_message = ? WHERE id = ?"
-    ).run(msg, doc.id);
+    await supabase
+      .from("documents")
+      .update({ status: "error", error_message: msg })
+      .eq("id", doc.id);
     throw err;
   }
 }
@@ -297,7 +283,7 @@ export async function ingestWebpageUrl(params: {
   category?: string;
   language?: string;
 }): Promise<DocumentRecord> {
-  const db = getDb();
+  const supabase = getSupabase();
   const { title, pages } = await extractPagesFromUrl(params.url);
 
   const docId = crypto.randomUUID();
@@ -316,31 +302,26 @@ export async function ingestWebpageUrl(params: {
     created_at: new Date().toISOString(),
   };
 
-  db.prepare(
-    `INSERT INTO documents (id, name, department, category, source_url, language, doc_type, file_path, status, chunk_count, error_message, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    doc.id,
-    doc.name,
-    doc.department,
-    doc.category,
-    doc.source_url,
-    doc.language,
-    doc.doc_type,
-    doc.file_path,
-    doc.status,
-    doc.chunk_count,
-    doc.error_message,
-    doc.created_at
-  );
+  const { error: docErr } = await supabase.from("documents").insert({
+    ...doc,
+    raw_text: JSON.stringify(pages),
+  });
+
+  if (docErr) {
+    throw new IngestionError(
+      `Failed to save document metadata: ${docErr.message}`,
+      500
+    );
+  }
 
   try {
     return await indexPagesForDocument(doc, pages);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    db.prepare(
-      "UPDATE documents SET status = 'error', error_message = ? WHERE id = ?"
-    ).run(msg, doc.id);
+    await supabase
+      .from("documents")
+      .update({ status: "error", error_message: msg })
+      .eq("id", doc.id);
     throw err;
   }
 }
@@ -362,13 +343,9 @@ export async function ingestPastedText(params: {
     throw new IngestionError("Document name is required.", 400);
   }
 
-  const config = getConfig();
-  const db = getDb();
+  const supabase = getSupabase();
   const docId = crypto.randomUUID();
-  const safeFilename = `${docId}_pasted.txt`;
-  const filePath = path.join(config.uploadDir, safeFilename);
-
-  fs.writeFileSync(filePath, trimmedText, "utf-8");
+  const pages: PageText[] = [{ pageNumber: null, text: trimmedText }];
 
   const doc: DocumentRecord = {
     id: docId,
@@ -378,40 +355,33 @@ export async function ingestPastedText(params: {
     source_url: (params.sourceUrl || "").trim(),
     language: (params.language || "Malayalam/English").trim(),
     doc_type: "txt",
-    file_path: filePath,
+    file_path: "pasted_text",
     status: "processing",
     chunk_count: 0,
     error_message: "",
     created_at: new Date().toISOString(),
   };
 
-  db.prepare(
-    `INSERT INTO documents (id, name, department, category, source_url, language, doc_type, file_path, status, chunk_count, error_message, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    doc.id,
-    doc.name,
-    doc.department,
-    doc.category,
-    doc.source_url,
-    doc.language,
-    doc.doc_type,
-    doc.file_path,
-    doc.status,
-    doc.chunk_count,
-    doc.error_message,
-    doc.created_at
-  );
+  const { error: docErr } = await supabase.from("documents").insert({
+    ...doc,
+    raw_text: JSON.stringify(pages),
+  });
+
+  if (docErr) {
+    throw new IngestionError(
+      `Failed to save document metadata: ${docErr.message}`,
+      500
+    );
+  }
 
   try {
-    return await indexPagesForDocument(doc, [
-      { pageNumber: null, text: trimmedText },
-    ]);
+    return await indexPagesForDocument(doc, pages);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    db.prepare(
-      "UPDATE documents SET status = 'error', error_message = ? WHERE id = ?"
-    ).run(msg, doc.id);
+    await supabase
+      .from("documents")
+      .update({ status: "error", error_message: msg })
+      .eq("id", doc.id);
     throw err;
   }
 }
@@ -419,54 +389,63 @@ export async function ingestPastedText(params: {
 export async function reindexDocumentById(
   documentId: string
 ): Promise<DocumentRecord> {
-  const db = getDb();
-  const doc = db
-    .prepare("SELECT * FROM documents WHERE id = ?")
-    .get(documentId) as DocumentRecord | undefined;
+  const supabase = getSupabase();
+  const { data: doc, error } = await supabase
+    .from("documents")
+    .select("*")
+    .eq("id", documentId)
+    .single();
 
-  if (!doc) {
+  if (error || !doc) {
     throw new IngestionError("Document not found.", 404);
   }
 
-  let pages: PageText[];
+  let pages: PageText[] = [];
   if (doc.doc_type === "url") {
     const res = await extractPagesFromUrl(doc.source_url);
     pages = res.pages;
+  } else if (doc.raw_text) {
+    try {
+      pages = JSON.parse(doc.raw_text) as PageText[];
+    } catch {
+      pages = [{ pageNumber: null, text: String(doc.raw_text) }];
+    }
   } else {
-    if (!doc.file_path || !fs.existsSync(doc.file_path)) {
+    // Fallback: rebuild from existing chunks if raw_text wasn't stored during migration
+    const { data: existingChunks } = await supabase
+      .from("chunks")
+      .select("content, page_number, chunk_index")
+      .eq("document_id", documentId)
+      .order("chunk_index", { ascending: true });
+
+    if (!existingChunks || existingChunks.length === 0) {
       throw new IngestionError(
-        "Original uploaded file is missing on disk and cannot be re-indexed.",
+        "No stored text available to re-index this document.",
         404
       );
     }
-    const buffer = fs.readFileSync(doc.file_path);
-    pages =
-      doc.doc_type === "pdf"
-        ? await extractPagesFromPdf(buffer)
-        : extractPagesFromTxt(buffer);
+    pages = existingChunks.map((c) => ({
+      pageNumber: c.page_number ?? null,
+      text: c.content,
+    }));
   }
 
-  return await indexPagesForDocument(doc, pages);
+  return await indexPagesForDocument(doc as DocumentRecord, pages);
 }
 
-export function deleteDocumentById(documentId: string): boolean {
-  const db = getDb();
-  const doc = db
-    .prepare("SELECT * FROM documents WHERE id = ?")
-    .get(documentId) as DocumentRecord | undefined;
+export async function deleteDocumentById(
+  documentId: string
+): Promise<boolean> {
+  const supabase = getSupabase();
+  const { data: doc } = await supabase
+    .from("documents")
+    .select("id")
+    .eq("id", documentId)
+    .single();
 
   if (!doc) return false;
 
-  if (doc.file_path && fs.existsSync(doc.file_path)) {
-    try {
-      fs.unlinkSync(doc.file_path);
-    } catch {
-      // Ignore file unlink failure
-    }
-  }
-
-  deleteVectorsByDocumentId(documentId);
-  db.prepare("DELETE FROM chunks WHERE document_id = ?").run(documentId);
-  db.prepare("DELETE FROM documents WHERE id = ?").run(documentId);
+  await supabase.from("chunks").delete().eq("document_id", documentId);
+  await supabase.from("documents").delete().eq("id", documentId);
   return true;
 }
