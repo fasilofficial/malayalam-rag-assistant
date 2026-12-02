@@ -46,6 +46,8 @@ interface ExperimentResultWithEval {
   evaluation: {
     id: string;
     correctness: number | null;
+    completeness: number | null;
+    relevance: number | null;
     faithfulness: number | null;
     malayalam_quality: number | null;
     clarity: number | null;
@@ -92,6 +94,8 @@ export default function ExperimentsPage() {
   const [activeResult, setActiveResult] =
     useState<ExperimentResultWithEval | null>(null);
   const [correctness, setCorrectness] = useState<number>(3);
+  const [completeness, setCompleteness] = useState<number>(3);
+  const [relevance, setRelevance] = useState<number>(3);
   const [faithfulness, setFaithfulness] = useState<number>(3);
   const [malayalamQuality, setMalayalamQuality] = useState<number>(3);
   const [clarity, setClarity] = useState<number>(3);
@@ -232,6 +236,8 @@ export default function ExperimentsPage() {
     setActiveResult(resItem);
     const ev = resItem.evaluation;
     setCorrectness(ev?.correctness ?? 3);
+    setCompleteness(ev?.completeness ?? 3);
+    setRelevance(ev?.relevance ?? 3);
     setFaithfulness(ev?.faithfulness ?? 3);
     setMalayalamQuality(ev?.malayalam_quality ?? 3);
     setClarity(ev?.clarity ?? 3);
@@ -260,6 +266,8 @@ export default function ExperimentsPage() {
           result_id: activeResult.id,
           run_id: activeResult.run_id,
           correctness,
+          completeness,
+          relevance,
           faithfulness: isLlmOnly ? null : faithfulness,
           malayalam_quality: malayalamQuality,
           clarity,
@@ -667,10 +675,10 @@ export default function ExperimentsPage() {
             </div>
 
             <form onSubmit={handleSaveEvaluation} className="space-y-4 pt-2 border-t border-slate-200">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Correctness (1–5)
+                    Accuracy / Correctness (1–5)
                   </label>
                   <input
                     type="number"
@@ -678,6 +686,34 @@ export default function ExperimentsPage() {
                     max={5}
                     value={correctness}
                     onChange={(e) => setCorrectness(Number(e.target.value))}
+                    className="w-full text-sm border border-slate-300 rounded px-2.5 py-1.5"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Completeness (1–5)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={completeness}
+                    onChange={(e) => setCompleteness(Number(e.target.value))}
+                    className="w-full text-sm border border-slate-300 rounded px-2.5 py-1.5"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Response Relevance (1–5)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={relevance}
+                    onChange={(e) => setRelevance(Number(e.target.value))}
                     className="w-full text-sm border border-slate-300 rounded px-2.5 py-1.5"
                   />
                 </div>

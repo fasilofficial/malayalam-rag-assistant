@@ -15,14 +15,14 @@ export async function GET(req: NextRequest) {
     const runId = req.nextUrl.searchParams.get("run_id");
 
     const query = runId
-      ? `SELECT r.*, e.correctness, e.faithfulness, e.malayalam_quality,
+      ? `SELECT r.*, e.correctness, e.completeness, e.relevance, e.faithfulness, e.malayalam_quality,
                 e.clarity, e.naturalness, e.grammar, e.terminology,
                 e.citation_accuracy, e.hallucination_detected, e.failure_category, e.comments
          FROM experiment_results r
          LEFT JOIN evaluations e ON e.result_id = r.id
          WHERE r.run_id = ?
          ORDER BY r.created_at ASC`
-      : `SELECT r.*, e.correctness, e.faithfulness, e.malayalam_quality,
+      : `SELECT r.*, e.correctness, e.completeness, e.relevance, e.faithfulness, e.malayalam_quality,
                 e.clarity, e.naturalness, e.grammar, e.terminology,
                 e.citation_accuracy, e.hallucination_detected, e.failure_category, e.comments
          FROM experiment_results r
@@ -47,6 +47,8 @@ export async function GET(req: NextRequest) {
       "response_time_ms",
       "error_status",
       "correctness",
+      "completeness",
+      "relevance",
       "faithfulness",
       "malayalam_quality",
       "clarity",
@@ -93,6 +95,8 @@ export async function GET(req: NextRequest) {
         r.response_time_ms,
         r.error_status,
         r.correctness,
+        r.completeness,
+        r.relevance,
         r.faithfulness,
         r.malayalam_quality,
         r.clarity,

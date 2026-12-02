@@ -93,6 +93,8 @@ export function getDb(): DatabaseSync {
       result_id TEXT NOT NULL UNIQUE,
       run_id TEXT NOT NULL,
       correctness INTEGER,
+      completeness INTEGER,
+      relevance INTEGER,
       faithfulness INTEGER,
       malayalam_quality INTEGER,
       clarity INTEGER,
@@ -138,6 +140,18 @@ export function getDb(): DatabaseSync {
       created_at TEXT NOT NULL
     );
   `);
+
+  // Safe migrations for existing SQLite databases
+  const evalCols = db
+    .prepare("PRAGMA table_info(evaluations)")
+    .all() as Array<{ name: string }>;
+  const colNames = new Set(evalCols.map((c) => c.name));
+  if (!colNames.has("completeness")) {
+    db.exec("ALTER TABLE evaluations ADD COLUMN completeness INTEGER;");
+  }
+  if (!colNames.has("relevance")) {
+    db.exec("ALTER TABLE evaluations ADD COLUMN relevance INTEGER;");
+  }
 
   globalForDb.__malayalamRagDb = db;
   return db;

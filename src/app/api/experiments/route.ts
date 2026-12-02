@@ -15,9 +15,9 @@ export async function GET(req: NextRequest) {
     if (runId) {
       const rawResults = db
         .prepare(
-          `SELECT r.*, e.id as eval_id, e.correctness, e.faithfulness,
-                  e.malayalam_quality, e.clarity, e.naturalness, e.grammar,
-                  e.terminology, e.citation_accuracy, e.hallucination_detected,
+          `SELECT r.*, e.id as eval_id, e.correctness, e.completeness, e.relevance,
+                  e.faithfulness, e.malayalam_quality, e.clarity, e.naturalness,
+                  e.grammar, e.terminology, e.citation_accuracy, e.hallucination_detected,
                   e.failure_category, e.comments, e.evaluated_at
            FROM experiment_results r
            LEFT JOIN evaluations e ON e.result_id = r.id
@@ -62,6 +62,8 @@ export async function GET(req: NextRequest) {
             ? {
                 id: row.eval_id,
                 correctness: row.correctness,
+                completeness: row.completeness,
+                relevance: row.relevance,
                 faithfulness: row.faithfulness,
                 malayalam_quality: row.malayalam_quality,
                 clarity: row.clarity,
