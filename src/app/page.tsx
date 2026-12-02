@@ -507,7 +507,7 @@ export default function ChatPage() {
         )}
 
       {/* Main Chat Layout: Chats Sidebar + Active Chat */}
-      <div className="grid grid-cols-1 md:grid-cols-[240px_1fr] gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-[240px_minmax(0,1fr)] gap-4 w-full">
         {/* Chats Sidebar */}
         <aside className="bg-white border border-slate-200 rounded-lg p-3 flex flex-col gap-2 max-h-[70vh]">
           <button
@@ -552,7 +552,7 @@ export default function ChatPage() {
         </aside>
 
         {/* Active Chat Panel */}
-        <div className="bg-white border border-slate-200 rounded-lg flex flex-col min-h-[500px] max-h-[70vh]">
+        <div className="bg-white border border-slate-200 rounded-lg flex flex-col min-h-[500px] max-h-[70vh] min-w-0 overflow-hidden">
           {/* Clean Chat Header: Title + Clear Conversation + Settings link */}
           <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -621,7 +621,7 @@ export default function ChatPage() {
                   }`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-lg px-4 py-3 text-sm leading-relaxed ${
+                    className={`max-w-[85%] min-w-0 break-words rounded-lg px-4 py-3 text-sm leading-relaxed ${
                       msg.role === "user"
                         ? "bg-emerald-700 text-white"
                         : msg.error
@@ -899,7 +899,7 @@ export default function ChatPage() {
       </div>
 
       {/* Disclaimer */}
-      <div className="text-xs text-slate-500 bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+      <div className="w-full text-xs text-slate-500 bg-white border border-slate-200 rounded-lg p-3 space-y-1">
         <p>
           <strong>Disclaimer:</strong> This AI assistant provides information
           based on the documents available in its knowledge base. It is not an
