@@ -4,6 +4,8 @@ import fs from "node:fs";
 export interface AppConfig {
   groqApiKey: string;
   groqModel: string;
+  geminiApiKey: string;
+  geminiModel: string;
   embeddingModel: string;
   vectorStorePath: string;
   uploadDir: string;
@@ -67,6 +69,8 @@ export function getConfig(): AppConfig {
   return {
     groqApiKey: (process.env.GROQ_API_KEY || "").trim(),
     groqModel: (process.env.GROQ_MODEL || "llama-3.3-70b-versatile").trim(),
+    geminiApiKey: (process.env.GEMINI_API_KEY || "").trim(),
+    geminiModel: (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim(),
     embeddingModel: (process.env.EMBEDDING_MODEL || "Xenova/multilingual-e5-base").trim(),
     vectorStorePath,
     uploadDir,

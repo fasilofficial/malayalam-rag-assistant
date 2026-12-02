@@ -15,14 +15,18 @@ export async function GET() {
       supabase.from("chunks").select("*", { count: "exact", head: true }),
     ]);
 
-    const apiKeyConfigured =
+    const hasGroq =
       Boolean(config.groqApiKey) &&
       config.groqApiKey !== "your_groq_api_key_here";
+    const hasGemini =
+      Boolean(config.geminiApiKey) &&
+      config.geminiApiKey !== "your_gemini_api_key_here";
 
     return NextResponse.json({
       status: "ok",
-      groq_configured: apiKeyConfigured,
-      groq_model: config.groqModel,
+      groq_configured: hasGroq || hasGemini,
+      gemini_configured: hasGemini,
+      groq_model: hasGemini ? config.geminiModel : config.groqModel,
       embedding_model: config.embeddingModel,
       top_k: config.topK,
       indexed_documents: docCount || 0,

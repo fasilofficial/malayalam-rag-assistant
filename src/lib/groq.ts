@@ -97,6 +97,109 @@ export interface ConversationTurn {
   content: string;
 }
 
+async function generateGeminiResponse(params: {
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  history?: ConversationTurn[];
+  userContent: string;
+}): Promise<string> {
+  const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> =
+    [];
+
+  if (params.history && params.history.length > 0) {
+    for (const turn of params.history.slice(-6)) {
+      contents.push({
+        role: turn.role === "assistant" ? "model" : "user",
+        parts: [{ text: turn.content }],
+      });
+    }
+  }
+
+  contents.push({
+    role: "user",
+    parts: [{ text: params.userContent }],
+  });
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    params.model
+  )}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: params.systemPrompt }] },
+        contents,
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: 1500,
+        },
+      }),
+      signal: AbortSignal.timeout(45000),
+    });
+
+    if (res.status === 429 && attempt < maxAttempts) {
+      await sleep(attempt * 3000);
+      continue;
+    }
+
+    const data = (await res.json().catch(() => ({}))) as {
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+      }>;
+      error?: { message?: string; status?: string };
+    };
+
+    if (!res.ok) {
+      const errMsg = data?.error?.message || `HTTP ${res.status}`;
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        throw new GroqServiceError(
+          `Gemini API error: ${errMsg}`,
+          res.status,
+          "GEMINI_API_ERROR"
+        );
+      }
+      if (res.status === 429) {
+        throw new GroqServiceError(
+          "Gemini API rate limit reached. Please wait a moment and try again.",
+          429,
+          "RATE_LIMIT"
+        );
+      }
+      throw new GroqServiceError(
+        `Gemini API error: ${errMsg}`,
+        res.status,
+        "GEMINI_API_ERROR"
+      );
+    }
+
+    const rawText =
+      data?.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || "")
+        .join("")
+        .trim() || "";
+
+    if (!rawText) {
+      throw new GroqServiceError(
+        "Gemini returned an empty response. Please try again.",
+        502,
+        "EMPTY_RESPONSE"
+      );
+    }
+
+    return cleanModelOutput(rawText);
+  }
+
+  throw new GroqServiceError(
+    "Gemini API request failed after retries.",
+    500,
+    "GEMINI_API_ERROR"
+  );
+}
+
 export async function generateGroqResponse(params: {
   question: string;
   mode: RetrievalMode;
@@ -108,17 +211,62 @@ export async function generateGroqResponse(params: {
   sharedContext?: string;
 }): Promise<string> {
   const config = getConfig();
-  const activeModel =
+  const hasGemini =
+    Boolean(config.geminiApiKey) &&
+    config.geminiApiKey !== "your_gemini_api_key_here";
+  const hasGroq =
+    Boolean(config.groqApiKey) &&
+    config.groqApiKey !== "your_groq_api_key_here";
+
+  const requestedModel =
     params.modelOverride && params.modelOverride.trim()
       ? params.modelOverride.trim()
-      : config.groqModel;
+      : "";
 
-  if (
-    !config.groqApiKey ||
-    config.groqApiKey === "your_groq_api_key_here"
-  ) {
+  const useGemini =
+    requestedModel.toLowerCase().startsWith("gemini") ||
+    (!requestedModel && hasGemini);
+
+  const baseSystemPrompt = buildSystemPrompt(
+    params.mode,
+    params.detectedLang,
+    params.responseLang
+  );
+
+  const systemPrompt =
+    params.sharedContext && params.sharedContext.trim()
+      ? `${baseSystemPrompt}\n\nSHARED MEMORY & CONTEXT FROM OTHER CHATS:\n${params.sharedContext.trim()}\n(Use this shared user/conversation context for continuity across chats, while still grounding factual government rules/fees strictly in retrieved documents when in RAG mode.)`
+      : baseSystemPrompt;
+
+  const userContent =
+    params.mode === "llm_only"
+      ? params.question
+      : `RETRIEVED CONTEXT:\n${formatContextForPrompt(
+          params.chunks || []
+        )}\n\nUSER QUESTION:\n${params.question}`;
+
+  if (useGemini) {
+    if (!hasGemini) {
+      throw new GroqServiceError(
+        "GEMINI_API_KEY is missing or not configured. Please set GEMINI_API_KEY in .env.",
+        400,
+        "MISSING_API_KEY"
+      );
+    }
+    return await generateGeminiResponse({
+      apiKey: config.geminiApiKey,
+      model: requestedModel || config.geminiModel || "gemini-2.5-flash",
+      systemPrompt,
+      history: params.history,
+      userContent,
+    });
+  }
+
+  const activeModel = requestedModel || config.groqModel;
+
+  if (!hasGroq) {
     throw new GroqServiceError(
-      "GROQ_API_KEY is missing or not configured. Please set a valid GROQ_API_KEY in your .env file.",
+      "No LLM API key is configured. Please set GEMINI_API_KEY or GROQ_API_KEY in your .env file.",
       400,
       "MISSING_API_KEY"
     );
@@ -137,17 +285,6 @@ export async function generateGroqResponse(params: {
     timeout: 45000,
   });
 
-  const baseSystemPrompt = buildSystemPrompt(
-    params.mode,
-    params.detectedLang,
-    params.responseLang
-  );
-
-  const systemPrompt =
-    params.sharedContext && params.sharedContext.trim()
-      ? `${baseSystemPrompt}\n\nSHARED MEMORY & CONTEXT FROM OTHER CHATS:\n${params.sharedContext.trim()}\n(Use this shared user/conversation context for continuity across chats, while still grounding factual government rules/fees strictly in retrieved documents when in RAG mode.)`
-      : baseSystemPrompt;
-
   const messages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
     { role: "system", content: systemPrompt },
   ];
@@ -163,18 +300,10 @@ export async function generateGroqResponse(params: {
     }
   }
 
-  if (params.mode === "llm_only") {
-    messages.push({
-      role: "user",
-      content: params.question,
-    });
-  } else {
-    const contextText = formatContextForPrompt(params.chunks || []);
-    messages.push({
-      role: "user",
-      content: `RETRIEVED CONTEXT:\n${contextText}\n\nUSER QUESTION:\n${params.question}`,
-    });
-  }
+  messages.push({
+    role: "user",
+    content: userContent,
+  });
 
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

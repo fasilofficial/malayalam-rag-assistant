@@ -72,12 +72,19 @@ export async function autoEvaluateResult(params: {
   }
 
   const config = getConfig();
-  const activeModel =
+  const hasGemini =
+    Boolean(config.geminiApiKey) &&
+    config.geminiApiKey !== "your_gemini_api_key_here";
+  const requestedModel =
     params.modelOverride && params.modelOverride.trim()
       ? params.modelOverride.trim()
-      : config.groqModel;
-
-  const client = new Groq({ apiKey: config.groqApiKey, timeout: 30000 });
+      : "";
+  const useGemini =
+    requestedModel.toLowerCase().startsWith("gemini") ||
+    (!requestedModel && hasGemini);
+  const activeModel = useGemini
+    ? requestedModel || config.geminiModel || "gemini-2.5-flash"
+    : requestedModel || config.groqModel;
 
   const contextSummary =
     params.retrieved_chunks.length > 0
@@ -133,14 +140,46 @@ ${params.generated_answer}`;
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const completion = await client.chat.completions.create({
-        model: activeModel,
-        messages: [{ role: "user", content: prompt }],
-        temperature: 0.1,
-        max_tokens: 1200,
-      });
+      let rawFull = "";
+      if (useGemini) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          activeModel
+        )}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.1,
+              maxOutputTokens: 1200,
+              responseMimeType: "application/json",
+            },
+          }),
+          signal: AbortSignal.timeout(30000),
+        });
+        if (res.status === 429) {
+          throw new Error("429 rate limit");
+        }
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        rawFull =
+          data?.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text || "")
+            .join("")
+            .trim() || "";
+      } else {
+        const client = new Groq({ apiKey: config.groqApiKey, timeout: 30000 });
+        const completion = await client.chat.completions.create({
+          model: activeModel,
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.1,
+          max_tokens: 1200,
+        });
+        rawFull = completion.choices?.[0]?.message?.content?.trim() || "";
+      }
 
-      const rawFull = completion.choices?.[0]?.message?.content?.trim() || "";
       const raw = rawFull.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
       const jsonMatch = raw.match(/\{[\s\S]*\}/);
       const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : raw) as Record<
