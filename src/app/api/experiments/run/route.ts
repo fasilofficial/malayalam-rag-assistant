@@ -158,6 +158,9 @@ export async function POST(req: NextRequest) {
         response_time_ms: elapsed,
         error_status: errorStatus,
       });
+
+      // Gentle pacing to avoid hitting Groq free-tier RPM/TPM rate limits
+      await new Promise((r) => setTimeout(r, 1000));
     }
 
     if (resultRows.length > 0) {

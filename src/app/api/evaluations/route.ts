@@ -11,7 +11,9 @@ function computeAggregateForRows(
   mode: string,
   modeRows: Array<Record<string, unknown>>
 ) {
-  const evaluatedRows = modeRows.filter((r) => r.evaluated_at !== null);
+  const evaluatedRows = modeRows.filter(
+    (r) => r.evaluated_at !== null && !r.error_status
+  );
 
   const avg = (field: string) => {
     const vals = evaluatedRows

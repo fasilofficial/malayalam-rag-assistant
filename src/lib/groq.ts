@@ -83,10 +83,14 @@ export function formatContextForPrompt(chunks: RetrievedChunk[]): string {
     .join("\n\n---\n\n");
 }
 
-function truncateTrailingRepetition(text: string): string {
+function cleanModelOutput(text: string): string {
+  // Strip any <think>...</think> reasoning blocks if a reasoning model emits them
+  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   // Collapse any phrase/word repeated 4+ consecutive times (common LLM greedy-loop artifact)
-  return text.replace(/(.{2,60}?)\1{3,}/gu, "$1").trim();
+  return withoutThink.replace(/(.{2,60}?)\1{3,}/gu, "$1").trim();
 }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface ConversationTurn {
   role: "user" | "assistant";
@@ -172,67 +176,80 @@ export async function generateGroqResponse(params: {
     });
   }
 
-  try {
-    const completion = await client.chat.completions.create({
-      model: activeModel,
-      messages,
-      temperature: 0.4,
-      max_tokens: 1500,
-    });
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const completion = await client.chat.completions.create({
+        model: activeModel,
+        messages,
+        temperature: 0.4,
+        max_tokens: 1500,
+      });
 
-    const rawAnswer = completion.choices?.[0]?.message?.content?.trim();
-    if (!rawAnswer) {
+      const rawAnswer = completion.choices?.[0]?.message?.content?.trim();
+      if (!rawAnswer) {
+        throw new GroqServiceError(
+          "Groq returned an empty response. Please try again.",
+          502,
+          "EMPTY_RESPONSE"
+        );
+      }
+
+      return cleanModelOutput(rawAnswer);
+    } catch (err: unknown) {
+      if (err instanceof GroqServiceError) throw err;
+
+      const errorObj = err as { status?: number; message?: string; code?: string };
+      const status = errorObj?.status || 500;
+      const msg = errorObj?.message || String(err);
+
+      if (
+        (status === 429 || msg.toLowerCase().includes("rate limit")) &&
+        attempt < maxAttempts
+      ) {
+        await sleep(attempt * 4000);
+        continue;
+      }
+
+      if (status === 401 || msg.toLowerCase().includes("invalid api key") || msg.toLowerCase().includes("authentication")) {
+        throw new GroqServiceError(
+          "Invalid GROQ_API_KEY. Please check your Groq API key in .env.",
+          401,
+          "INVALID_API_KEY"
+        );
+      }
+
+      if (status === 404 || (msg.toLowerCase().includes("model") && (msg.toLowerCase().includes("not found") || msg.toLowerCase().includes("decommissioned") || msg.toLowerCase().includes("does not exist")))) {
+        throw new GroqServiceError(
+          `The configured Groq model "${activeModel}" is unavailable on your account. Please select an available model in Settings or update GROQ_MODEL in .env.`,
+          400,
+          "MODEL_UNAVAILABLE"
+        );
+      }
+
+      if (status === 429 || msg.toLowerCase().includes("rate limit")) {
+        throw new GroqServiceError(
+          "Groq API rate limit reached. Please wait a moment and try again.",
+          429,
+          "RATE_LIMIT"
+        );
+      }
+
+      if (msg.toLowerCase().includes("timeout") || errorObj?.code === "ETIMEDOUT") {
+        throw new GroqServiceError(
+          "Groq API request timed out. Please try again.",
+          504,
+          "TIMEOUT"
+        );
+      }
+
       throw new GroqServiceError(
-        "Groq returned an empty response. Please try again.",
-        502,
-        "EMPTY_RESPONSE"
+        `Groq API error: ${msg}`,
+        status >= 400 ? status : 500,
+        "GROQ_API_ERROR"
       );
     }
-
-    return truncateTrailingRepetition(rawAnswer);
-  } catch (err: unknown) {
-    if (err instanceof GroqServiceError) throw err;
-
-    const errorObj = err as { status?: number; message?: string; code?: string };
-    const status = errorObj?.status || 500;
-    const msg = errorObj?.message || String(err);
-
-    if (status === 401 || msg.toLowerCase().includes("invalid api key") || msg.toLowerCase().includes("authentication")) {
-      throw new GroqServiceError(
-        "Invalid GROQ_API_KEY. Please check your Groq API key in .env.",
-        401,
-        "INVALID_API_KEY"
-      );
-    }
-
-    if (status === 404 || (msg.toLowerCase().includes("model") && (msg.toLowerCase().includes("not found") || msg.toLowerCase().includes("decommissioned") || msg.toLowerCase().includes("does not exist")))) {
-      throw new GroqServiceError(
-        `The configured Groq model "${activeModel}" is unavailable on your account. Please select an available model in Settings or update GROQ_MODEL in .env.`,
-        400,
-        "MODEL_UNAVAILABLE"
-      );
-    }
-
-    if (status === 429 || msg.toLowerCase().includes("rate limit")) {
-      throw new GroqServiceError(
-        "Groq API rate limit reached. Please wait a moment and try again.",
-        429,
-        "RATE_LIMIT"
-      );
-    }
-
-    if (msg.toLowerCase().includes("timeout") || errorObj?.code === "ETIMEDOUT") {
-      throw new GroqServiceError(
-        "Groq API request timed out. Please try again.",
-        504,
-        "TIMEOUT"
-      );
-    }
-
-    throw new GroqServiceError(
-      `Groq API error: ${msg}`,
-      status >= 400 ? status : 500,
-      "GROQ_API_ERROR"
-    );
   }
+
+  throw new GroqServiceError("Groq API request failed after retries.", 500, "GROQ_API_ERROR");
 }
