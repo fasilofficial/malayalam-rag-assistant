@@ -10,6 +10,7 @@ import {
   AlertCircle,
   CheckCircle2,
   X,
+  Sparkles,
 } from "lucide-react";
 import type {
   DatasetRecord,
@@ -84,6 +85,7 @@ export default function ExperimentsPage() {
   const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [results, setResults] = useState<ExperimentResultWithEval[]>([]);
   const [loadingResults, setLoadingResults] = useState(false);
+  const [autoEvaluating, setAutoEvaluating] = useState(false);
 
   // Dataset upload state
   const [datasetFile, setDatasetFile] = useState<File | null>(null);
@@ -229,6 +231,42 @@ export default function ExperimentsPage() {
       setError("Network error while running experiment.");
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleAutoEvaluateRun = async () => {
+    if (!selectedRunId) return;
+    setAutoEvaluating(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const settings = getStoredSettings();
+      const res = await fetch("/api/evaluations/auto", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          run_id: selectedRunId,
+          model: settings.model || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Auto-evaluation failed.");
+      } else {
+        setSuccess(
+          `Auto-evaluated ${data.evaluated_count} question(s) in this run.`
+        );
+        const expRes = await fetch(
+          `/api/experiments?run_id=${encodeURIComponent(selectedRunId)}`
+        );
+        const expData = await expRes.json();
+        setResults(expData.results || []);
+      }
+    } catch {
+      setError("Network error while auto-evaluating run.");
+    } finally {
+      setAutoEvaluating(false);
     }
   };
 
@@ -480,15 +518,32 @@ export default function ExperimentsPage() {
           </div>
 
           {selectedRunId && (
-            <a
-              href={`/api/experiments/export?run_id=${encodeURIComponent(
-                selectedRunId
-              )}`}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-md"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export Run CSV
-            </a>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={autoEvaluating}
+                onClick={handleAutoEvaluateRun}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-md"
+              >
+                {autoEvaluating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {autoEvaluating ? "Auto-Evaluating..." : "Auto-Evaluate Run"}
+                </span>
+              </button>
+              <a
+                href={`/api/experiments/export?run_id=${encodeURIComponent(
+                  selectedRunId
+                )}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-md"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export Run CSV
+              </a>
+            </div>
           )}
         </div>
 
@@ -564,10 +619,12 @@ export default function ExperimentsPage() {
                       {item.evaluation ? (
                         <div className="text-xs space-y-0.5">
                           <div className="text-emerald-700 font-medium">
-                            Evaluated
+                            {item.evaluation.comments?.startsWith("[Auto-Eval")
+                              ? "Auto-Evaluated"
+                              : "Human-Evaluated"}
                           </div>
                           <div>
-                            Correctness: {item.evaluation.correctness}/5
+                            Accuracy: {item.evaluation.correctness}/5
                           </div>
                           {item.evaluation.hallucination_detected && (
                             <div className="text-red-600 font-medium">

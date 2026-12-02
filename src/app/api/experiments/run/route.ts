@@ -9,6 +9,7 @@ import {
   retrieveHybridRag,
   extractCitations,
 } from "@/lib/retrieval";
+import { autoEvaluateResult } from "@/lib/autoEvaluator";
 import {
   DatasetQuestion,
   RetrievalMode,
@@ -161,6 +162,36 @@ export async function POST(req: NextRequest) {
 
     if (resultRows.length > 0) {
       await supabase.from("experiment_results").insert(resultRows);
+
+      // Automatically evaluate each result unless disabled
+      if (body.auto_evaluate !== false) {
+        const evalRows = [];
+        for (const r of resultRows) {
+          const ev = await autoEvaluateResult({
+            question: r.question,
+            language: r.language,
+            reference_answer: r.reference_answer,
+            expected_facts: r.expected_facts_json,
+            mode: r.mode,
+            generated_answer: r.generated_answer,
+            retrieved_chunks: r.retrieved_chunks_json,
+            citations: r.citations_json,
+            error_status: r.error_status,
+            modelOverride:
+              typeof body.model === "string" ? body.model : undefined,
+          });
+          evalRows.push({
+            id: crypto.randomUUID(),
+            result_id: r.id,
+            run_id: runId,
+            ...ev,
+            evaluated_at: new Date().toISOString(),
+          });
+        }
+        if (evalRows.length > 0) {
+          await supabase.from("evaluations").insert(evalRows);
+        }
+      }
     }
 
     await supabase
