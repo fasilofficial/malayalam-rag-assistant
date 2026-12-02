@@ -121,82 +121,95 @@ async function generateGeminiResponse(params: {
     parts: [{ text: params.userContent }],
   });
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    params.model
-  )}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+  const candidateModels = Array.from(
+    new Set([
+      params.model,
+      "gemini-2.5-flash-lite",
+      "gemini-2.0-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-2.5-flash",
+    ])
+  );
 
-  const maxAttempts = 3;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: params.systemPrompt }] },
-        contents,
-        generationConfig: {
-          temperature: 0.3,
-          maxOutputTokens: 1500,
-        },
-      }),
-      signal: AbortSignal.timeout(45000),
-    });
+  let lastError: GroqServiceError | null = null;
 
-    if (res.status === 429 && attempt < maxAttempts) {
-      await sleep(attempt * 3000);
-      continue;
-    }
+  for (const modelName of candidateModels) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      modelName
+    )}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
 
-    const data = (await res.json().catch(() => ({}))) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-      error?: { message?: string; status?: string };
-    };
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: params.systemPrompt }] },
+          contents,
+          generationConfig: {
+            temperature: 0.3,
+            maxOutputTokens: 1500,
+          },
+        }),
+        signal: AbortSignal.timeout(45000),
+      });
 
-    if (!res.ok) {
-      const errMsg = data?.error?.message || `HTTP ${res.status}`;
-      if (res.status === 400 || res.status === 401 || res.status === 403) {
-        throw new GroqServiceError(
-          `Gemini API error: ${errMsg}`,
+      if ((res.status === 429 || res.status === 503 || res.status === 500) && attempt < maxAttempts) {
+        await sleep(attempt * 2000);
+        continue;
+      }
+
+      const data = (await res.json().catch(() => ({}))) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+        error?: { message?: string; status?: string };
+      };
+
+      if (!res.ok) {
+        const errMsg = data?.error?.message || `HTTP ${res.status}`;
+        if (res.status === 401 || res.status === 403) {
+          throw new GroqServiceError(
+            `Gemini API error: ${errMsg}`,
+            res.status,
+            "GEMINI_API_ERROR"
+          );
+        }
+        // On 400/404/429/503/500 for this specific model, try the next fallback model
+        lastError = new GroqServiceError(
+          `Gemini API error (${modelName}): ${errMsg}`,
           res.status,
-          "GEMINI_API_ERROR"
+          res.status === 429 ? "RATE_LIMIT" : "GEMINI_API_ERROR"
         );
+        break;
       }
-      if (res.status === 429) {
-        throw new GroqServiceError(
-          "Gemini API rate limit reached. Please wait a moment and try again.",
-          429,
-          "RATE_LIMIT"
+
+      const rawText =
+        data?.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text || "")
+          .join("")
+          .trim() || "";
+
+      if (!rawText) {
+        lastError = new GroqServiceError(
+          `Gemini (${modelName}) returned an empty response.`,
+          502,
+          "EMPTY_RESPONSE"
         );
+        break;
       }
-      throw new GroqServiceError(
-        `Gemini API error: ${errMsg}`,
-        res.status,
-        "GEMINI_API_ERROR"
-      );
+
+      return cleanModelOutput(rawText);
     }
-
-    const rawText =
-      data?.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || "")
-        .join("")
-        .trim() || "";
-
-    if (!rawText) {
-      throw new GroqServiceError(
-        "Gemini returned an empty response. Please try again.",
-        502,
-        "EMPTY_RESPONSE"
-      );
-    }
-
-    return cleanModelOutput(rawText);
   }
 
-  throw new GroqServiceError(
-    "Gemini API request failed after retries.",
-    500,
-    "GEMINI_API_ERROR"
+  throw (
+    lastError ||
+    new GroqServiceError(
+      "Gemini API request failed across all fallback models.",
+      503,
+      "GEMINI_API_ERROR"
+    )
   );
 }
 

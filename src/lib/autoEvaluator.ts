@@ -142,33 +142,50 @@ ${params.generated_answer}`;
     try {
       let rawFull = "";
       if (useGemini) {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          activeModel
-        )}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: 1200,
-              responseMimeType: "application/json",
-            },
-          }),
-          signal: AbortSignal.timeout(30000),
-        });
-        if (res.status === 429) {
-          throw new Error("429 rate limit");
+        const geminiModels = Array.from(
+          new Set([
+            activeModel,
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-3.5-flash-lite",
+          ])
+        );
+        for (const mName of geminiModels) {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            mName
+          )}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: prompt }] }],
+              generationConfig: {
+                temperature: 0.1,
+                maxOutputTokens: 1200,
+                responseMimeType: "application/json",
+              },
+            }),
+            signal: AbortSignal.timeout(30000),
+          });
+          if (!res.ok) {
+            if (res.status === 429 || res.status === 503 || res.status === 400 || res.status === 404) {
+              continue;
+            }
+            throw new Error(`Gemini HTTP ${res.status}`);
+          }
+          const data = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          rawFull =
+            data?.candidates?.[0]?.content?.parts
+              ?.map((p) => p.text || "")
+              .join("")
+              .trim() || "";
+          if (rawFull) break;
         }
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        rawFull =
-          data?.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text || "")
-            .join("")
-            .trim() || "";
+        if (!rawFull) {
+          throw new Error("All Gemini models unavailable or rate-limited");
+        }
       } else {
         const client = new Groq({ apiKey: config.groqApiKey, timeout: 30000 });
         const completion = await client.chat.completions.create({
