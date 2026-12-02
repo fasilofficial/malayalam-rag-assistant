@@ -384,6 +384,10 @@ export default function ChatPage() {
           );
         } else if (event.error === "no-speech") {
           setVoiceStatus("No speech detected. Please try again.");
+        } else if (event.error === "network") {
+          setVoiceStatus(
+            "Voice recognition network blocked (common in Brave browser). Use Google Chrome, Edge, or Safari for voice input, or type your question below."
+          );
         } else {
           setVoiceStatus(
             `Voice input error (${event.error}). You can type your question instead.`
